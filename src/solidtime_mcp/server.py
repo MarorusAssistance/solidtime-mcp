@@ -3,7 +3,7 @@
 Run:
   uv run solidtime-mcp                 # stdio (Claude Desktop / Claude Code)
   uv run solidtime-mcp --http          # Streamable HTTP en 127.0.0.1:3001/mcp
-  uv run mcp dev src/solidtime_mcp/server.py   # MCP Inspector
+  npx @modelcontextprotocol/inspector uv run solidtime-mcp   # MCP Inspector
 """
 
 import sys

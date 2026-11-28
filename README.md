@@ -26,7 +26,7 @@ An MCP (Model Context Protocol) server for [solidtime](https://www.solidtime.io)
 cp .env.example .env        # add your SOLIDTIME_API_TOKEN
 uv sync
 uv run pytest
-uv run mcp dev src/solidtime_mcp/server.py   # MCP Inspector
+npx @modelcontextprotocol/inspector uv --directory "$(pwd)" run solidtime-mcp   # MCP Inspector
 ```
 
 ### Claude Code
