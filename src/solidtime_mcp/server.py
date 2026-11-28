@@ -1,6 +1,6 @@
-"""Servidor MCP de Solidtime.
+"""Solidtime MCP server.
 
-Ejecutar:
+Run:
   uv run solidtime-mcp                 # stdio (Claude Desktop / Claude Code)
   uv run solidtime-mcp --http          # Streamable HTTP en 127.0.0.1:3001/mcp
   uv run mcp dev src/solidtime_mcp/server.py   # MCP Inspector
@@ -27,7 +27,7 @@ class AppContext:
 
 @asynccontextmanager
 async def lifespan(server: MCPServer) -> AsyncIterator[AppContext]:
-    """Un único cliente HTTP compartido durante toda la vida del servidor."""
+    """A single HTTP client shared for the whole server lifetime."""
     client = SolidtimeClient(Settings.from_env())
     try:
         yield AppContext(solidtime=client)
@@ -38,28 +38,28 @@ async def lifespan(server: MCPServer) -> AsyncIterator[AppContext]:
 mcp = MCPServer(
     "solidtime",
     instructions=(
-        "Herramientas para consultar y registrar tiempo en Solidtime. "
-        "Antes de iniciar un temporizador, comprueba si ya hay uno activo."
+        "Tools to query and track time in Solidtime. "
+        "Before starting a timer, check whether one is already running."
     ),
     lifespan=lifespan,
 )
 
 
 class ActiveTimer(BaseModel):
-    running: bool = Field(description="True si hay un temporizador en marcha")
+    running: bool = Field(description="True if a timer is running")
     time_entry_id: str | None = None
     description: str | None = None
     project_id: str | None = None
-    started_at: str | None = Field(None, description="Inicio en UTC, ISO 8601")
+    started_at: str | None = Field(None, description="Start time in UTC, ISO 8601")
     elapsed_minutes: int | None = None
 
 
 @mcp.tool()
 async def get_active_timer(ctx: Context[AppContext]) -> ActiveTimer:
-    """Devuelve el temporizador que el usuario tiene en marcha ahora mismo, si lo hay.
+    """Return the timer the user has running right now, if any.
 
-    Úsala antes de iniciar o parar un temporizador, o cuando el usuario pregunte
-    en qué está trabajando o cuánto lleva.
+    Use it before starting or stopping a timer, or when the user asks
+    what they are working on or how long they have been at it.
     """
     client = ctx.request_context.lifespan_context.solidtime
     entry = await client.active_time_entry()

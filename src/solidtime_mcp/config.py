@@ -1,4 +1,4 @@
-"""Configuración leída de variables de entorno."""
+"""Settings read from environment variables."""
 
 import os
 from dataclasses import dataclass
@@ -6,7 +6,7 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 
-# .env en la raíz del proyecto; las variables ya definidas (p. ej. en .mcp.json) tienen prioridad.
+# .env at the project root; variables already set (e.g. in .mcp.json) take precedence.
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
 
@@ -22,7 +22,7 @@ class Settings:
         token = os.environ.get("SOLIDTIME_API_TOKEN", "").strip()
         if not token:
             raise RuntimeError(
-                "Falta SOLIDTIME_API_TOKEN. Créalo en Solidtime > Settings > API."
+                "SOLIDTIME_API_TOKEN is missing. Create an API token in your Solidtime profile."
             )
         return cls(
             base_url=os.environ.get("SOLIDTIME_BASE_URL", "http://localhost:8000").rstrip("/"),

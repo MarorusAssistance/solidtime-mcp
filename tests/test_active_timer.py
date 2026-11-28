@@ -1,6 +1,6 @@
-"""Tests en memoria: Client(mcp) conecta al servidor sin subproceso ni puerto.
+"""In-memory tests: Client(mcp) connects to the server without a subprocess or port.
 
-respx intercepta las llamadas httpx, así que no hace falta Solidtime arrancado.
+respx intercepts the httpx calls, so Solidtime does not need to be running.
 """
 
 import httpx

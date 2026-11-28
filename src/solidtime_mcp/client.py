@@ -1,7 +1,7 @@
-"""Cliente HTTP mínimo para la API de Solidtime.
+"""Minimal HTTP client for the Solidtime API.
 
-Rutas sacadas de routes/api.php del repo oficial (NO del openapi.json de la raíz,
-que está desactualizado). Spec completa en tu instancia: <base_url>/docs/api.json
+Routes taken from routes/api.php in the official repo (NOT from the root openapi.json,
+which is outdated). Full spec on your instance: <base_url>/docs/api.json
 """
 
 from typing import Any
@@ -12,7 +12,7 @@ from .config import Settings
 
 
 class SolidtimeError(Exception):
-    """Error de la API traducido a un mensaje útil para el agente."""
+    """API error translated into a message the agent can act on."""
 
 
 class SolidtimeClient:
@@ -34,10 +34,10 @@ class SolidtimeClient:
     async def _get(self, path: str, **params: Any) -> httpx.Response:
         response = await self._http.get(path, params=params or None)
         if response.status_code == 401:
-            raise SolidtimeError("Token no válido o caducado (401). Revisa SOLIDTIME_API_TOKEN.")
+            raise SolidtimeError("Invalid or expired token (401). Check SOLIDTIME_API_TOKEN.")
         return response
 
-    # --- Usuario y organización -------------------------------------------
+    # --- User and organization --------------------------------------------
 
     async def me(self) -> dict[str, Any]:
         response = await self._get("/users/me")
@@ -45,20 +45,20 @@ class SolidtimeClient:
         return response.json()["data"]
 
     async def organization_id(self) -> str:
-        """Organización configurada o, si no hay, la primera del usuario."""
+        """Configured organization or, if none, the user's first one."""
         if self._organization_id is None:
             response = await self._get("/users/me/memberships")
             response.raise_for_status()
             memberships = response.json()["data"]
             if not memberships:
-                raise SolidtimeError("El usuario no pertenece a ninguna organización.")
+                raise SolidtimeError("The user does not belong to any organization.")
             self._organization_id = memberships[0]["organization"]["id"]
         return self._organization_id
 
     # --- Time entries -------------------------------------------------------
 
     async def active_time_entry(self) -> dict[str, Any] | None:
-        """Devuelve el temporizador en marcha o None si no hay ninguno."""
+        """Return the running timer, or None if there is none."""
         response = await self._get("/users/me/time-entries/active")
         if response.status_code == 404:
             return None
@@ -66,5 +66,5 @@ class SolidtimeClient:
         return response.json()["data"]
 
     # TODO: start_timer / stop_timer
-    #   POST /organizations/{org}/time-entries   (sin "end" => queda activo)
-    #   PUT  /organizations/{org}/time-entries/{id} con "end" para pararlo
+    #   POST /organizations/{org}/time-entries   (no "end" => stays active)
+    #   PUT  /organizations/{org}/time-entries/{id} with "end" to stop it
