@@ -1,0 +1,15 @@
+schema: spec-driven
+
+context: |
+  solidtime-mcp: servidor MCP (Model Context Protocol) para Solidtime,
+  el time tracker open source. Pensado para usarse desde Claude y desde modelos locales.
+  Stack: Python 3.12, uv, SDK oficial de MCP para Python 2.x (MCPServer), httpx, pytest + respx.
+  Solidtime corre en local con Docker (repo hermano ../solidtime-selfhost) y más adelante en Azure.
+  Documentación y artefactos OpenSpec en español; código (identificadores, comentarios, docstrings, tests) en inglés.
+
+rules:
+  proposal:
+    - Incluir sección de No objetivos
+    - Si añade o cambia herramientas MCP, justificar la intención del usuario que cubren
+  tasks:
+    - Cada tarea debe dejar los tests en verde
