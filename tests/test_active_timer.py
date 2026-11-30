@@ -1,7 +1,10 @@
 """In-memory tests: Client(mcp) connects to the server without a subprocess or port.
 
-respx intercepts the httpx calls, so Solidtime does not need to be running.
+The `solidtime` fixture routes every httpx call to an in-memory fake, so Solidtime
+does not need to be running.
 """
+
+from datetime import datetime, timedelta, timezone
 
 import httpx
 import pytest
@@ -10,59 +13,69 @@ from mcp import Client
 
 from solidtime_mcp.server import mcp
 
-BASE = "http://solidtime.test/api/v1"
+pytestmark = pytest.mark.anyio
 
 
-@pytest.fixture(autouse=True)
-def _env(monkeypatch):
-    monkeypatch.setenv("SOLIDTIME_BASE_URL", "http://solidtime.test")
-    monkeypatch.setenv("SOLIDTIME_API_TOKEN", "test-token")
+def iso(moment: datetime) -> str:
+    return moment.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-@pytest.mark.anyio
-@respx.mock
-async def test_no_active_timer():
-    respx.get(f"{BASE}/users/me/time-entries/active").mock(
-        return_value=httpx.Response(404, json={"message": "Not found"})
-    )
+async def test_nothing_running(solidtime):
     async with Client(mcp) as client:
         result = await client.call_tool("get_active_timer", {})
-    assert result.structured_content["running"] is False
+
+    data = result.structured_content
+    assert data["running"] is False
+    assert data["open_blocks"] == []
+    assert data["app_timer"] is None
+    assert data["timezone"] == "Europe/Madrid"
+    assert datetime.fromisoformat(data["now"]).utcoffset() is not None
 
 
-@pytest.mark.anyio
-@respx.mock
-async def test_active_timer_running():
-    route = respx.get(f"{BASE}/users/me/time-entries/active").mock(
-        return_value=httpx.Response(
-            200,
-            json={
-                "data": {
-                    "id": "te-1",
-                    "start": "2026-11-26T09:00:00Z",
-                    "end": None,
-                    "description": "Rework web Maroru's",
-                    "project_id": "p-1",
-                }
-            },
-        )
-    )
+async def test_app_timer_is_reported_with_names(solidtime):
+    project = solidtime.add_project("Escala Luna")
+    started = datetime.now(timezone.utc) - timedelta(minutes=30)
+    solidtime.active = {
+        "id": "te-1",
+        "start": iso(started),
+        "end": None,
+        "description": "Rework web",
+        "project_id": project["id"],
+        "task_id": None,
+        "tags": [],
+    }
     async with Client(mcp) as client:
         result = await client.call_tool("get_active_timer", {})
 
     data = result.structured_content
     assert data["running"] is True
-    assert data["time_entry_id"] == "te-1"
-    assert data["elapsed_minutes"] >= 0
-    assert route.calls.last.request.headers["Authorization"] == "Bearer test-token"
+    timer = data["app_timer"]
+    assert timer["entry_id"] == "te-1"
+    assert timer["project"] == "Escala Luna"
+    assert timer["agent"] is None
+    assert timer["end"] is None
+    assert 29 <= timer["minutes"] <= 31
+    assert solidtime.requests[0].headers["Authorization"] == "Bearer test-token"
 
 
-@pytest.mark.anyio
+async def test_open_blocks_are_listed_per_agent(solidtime):
+    async with Client(mcp) as client:
+        await client.call_tool("start_timer", {"agent": "designer", "description": "Cover"})
+        await client.call_tool("start_timer", {"agent": "writer", "description": "Copy"})
+        everyone = (await client.call_tool("get_active_timer", {})).structured_content
+        writer = (await client.call_tool("get_active_timer", {"agent": "writer"})).structured_content
+
+    assert sorted(b["agent"] for b in everyone["open_blocks"]) == ["designer", "writer"]
+    assert [b["agent"] for b in writer["open_blocks"]] == ["writer"]
+
+
 @respx.mock
-async def test_invalid_token_is_reported_as_tool_error():
-    respx.get(f"{BASE}/users/me/time-entries/active").mock(
+async def test_invalid_token_reaches_the_model():
+    respx.route(host="solidtime.test").mock(
         return_value=httpx.Response(401, json={"message": "Unauthenticated."})
     )
     async with Client(mcp) as client:
         result = await client.call_tool("get_active_timer", {})
+
     assert result.is_error
+    assert "SOLIDTIME_API_TOKEN" in result.content[0].text
