@@ -1,67 +1,182 @@
 # solidtime-mcp
 
-An MCP (Model Context Protocol) server for [solidtime](https://www.solidtime.io), the open-source time tracker. It lets Claude, or any MCP-capable agent (including local models), check, start, stop and summarise your tracked time.
+[![CI](https://github.com/MarorusAssistance/solidtime-mcp/actions/workflows/ci.yml/badge.svg)](https://github.com/MarorusAssistance/solidtime-mcp/actions/workflows/ci.yml)
+![Python](https://img.shields.io/badge/python-3.11%20%7C%203.12%20%7C%203.13-blue)
+![MCP SDK](https://img.shields.io/badge/MCP%20SDK-2.x-purple)
+[![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
-> Status: early work in progress. See the roadmap below.
+Servidor [MCP (Model Context Protocol)](https://modelcontextprotocol.io) para
+[Solidtime](https://www.solidtime.io), el time tracker open source. Permite que agentes de IA
+(Claude Code, Claude desde el móvil, un orquestador multiagente o un modelo local) consulten y
+registren tiempo de trabajo por su cuenta, a la vez y sin pisarse.
 
-## Why
+[English version](README.en.md)
 
-- solidtime has no official MCP server.
-- Tools are designed around **user intents** ("what am I working on?", "log 2h to client X"), not one tool per REST endpoint. That keeps the tool catalogue small enough for local models with short context windows.
+> Estado: en desarrollo activo. El núcleo de registro de tiempo está implementado y probado; el
+> resto del catálogo está diseñado y en camino (ver [Herramientas](#herramientas)).
 
-## Tools
+## Qué resuelve
 
-| Tool | Type | Status |
-|---|---|---|
-| `get_active_timer` | read | ✅ |
-| `start_timer` | write | ✅ |
-| `stop_timer` | write | ✅ |
-| `log_time` | write | ⏳ |
-| `list_projects` | read | ⏳ |
-| `summarize_time` | read | ⏳ |
+- Solidtime no tiene servidor MCP oficial.
+- Su API tiene más de 80 operaciones con UUID, UTC estricto, `member_id` y campos obligatorios que
+  un modelo no debería tener que conocer.
+- Solidtime solo admite un temporizador en marcha por usuario, lo que rompe en cuanto varios agentes
+  trabajan en paralelo.
 
-### Work blocks instead of a single timer
+## Aspectos técnicos destacados
 
-solidtime allows one running timer per user, which breaks as soon as several agents work in parallel. `start_timer` and `stop_timer` therefore track **work blocks**: closed time entries that start with zero length and grow while an agent keeps working. Each block is tagged with its agent (`agent:<name>`), never in the description, so the agent never shows up in anything a client sees. A block left untouched for more than two hours is never stretched over the gap.
+- **Herramientas por intención, no por endpoint.** Catálogo de 10 herramientas o menos, pensado
+  para que funcione también con modelos locales de contexto corto. Diseño completo y alternativas
+  descartadas en [`docs/diseno.md`](docs/diseno.md).
+- **Bloques de trabajo por agente.** En lugar del temporizador único, cada agente registra un bloque
+  que crece mientras trabaja. Varios agentes registran a la vez, un agente caído nunca infla horas
+  y su identidad va en etiquetas internas, nunca en la descripción que puede ver un cliente.
+- **El modelo no ve la complejidad de la API.** Nombres aproximados en vez de UUID (incluidos IDs de
+  tarea como `T-42`), hora local en vez de UTC, y organización, miembro y facturable resueltos por
+  el servidor.
+- **Errores que el modelo puede corregir.** Cada error explica qué cambiar y, si un nombre es
+  ambiguo, trae los candidatos para que el agente pregunte en vez de adivinar.
+- **Salida estructurada y anotaciones.** Cada herramienta publica su `outputSchema` y declara si es
+  de solo lectura, idempotente o destructiva.
+- **Tests sin red.** El servidor se prueba en memoria con el cliente MCP del SDK contra un Solidtime
+  falso, en CI con Python 3.11, 3.12 y 3.13.
+- **Desarrollo guiado por especificación.** Cada cambio se define antes como propuesta, diseño y
+  spec con escenarios ([`openspec/`](openspec/)).
 
-## Quick start
+## Arquitectura
 
-```bash
-cp .env.example .env        # add your SOLIDTIME_API_TOKEN
-uv sync
-uv run pytest
-npx @modelcontextprotocol/inspector uv --directory "$(pwd)" run solidtime-mcp   # MCP Inspector
+```mermaid
+flowchart LR
+    C["Clientes MCP<br/>Claude Code · claude.ai<br/>orquestador · modelo local"] -- "stdio / Streamable HTTP" --> T
+
+    subgraph S["solidtime-mcp"]
+        T["server.py<br/>herramientas, schemas<br/>e instrucciones"] --> K["tracking.py<br/>bloques por agente"]
+        K --> R["resolve.py<br/>nombres e IDs de tarea"]
+        K --> Z["timeutil.py<br/>hora local y UTC"]
+        K --> H["client.py<br/>httpx, caché, errores"]
+    end
+
+    H -- "REST + token Bearer" --> A[("API de Solidtime")]
 ```
 
-### Claude Code
+| Módulo | Responsabilidad |
+|---|---|
+| [`server.py`](src/solidtime_mcp/server.py) | `MCPServer` del SDK oficial: herramientas, modelos de salida, anotaciones, `instructions` y transportes. Un único cliente HTTP compartido mediante `lifespan`. |
+| [`tracking.py`](src/solidtime_mcp/tracking.py) | Bloques de trabajo: abrir, alargar, cambiar de tarea y cerrar por agente. |
+| [`resolve.py`](src/solidtime_mcp/resolve.py) | Búsqueda tolerante de proyectos y tareas, por niveles, con candidatos si hay ambigüedad. |
+| [`timeutil.py`](src/solidtime_mcp/timeutil.py) | Conversión entre la hora local del usuario y el formato UTC de la API. |
+| [`client.py`](src/solidtime_mcp/client.py) | Cliente de la API: contexto del usuario, listados paginados con caché y traducción de errores. |
+
+## Herramientas
+
+| Herramienta | Tipo | Estado |
+|---|---|---|
+| `get_active_timer` | lectura | ✅ |
+| `start_timer` | escritura | ✅ |
+| `stop_timer` | escritura, idempotente | ✅ |
+| `find_projects_and_tasks` | lectura | diseñada |
+| `log_time` | escritura | diseñada |
+| `list_time_entries` | lectura | diseñada |
+| `summarize_time` | lectura | diseñada |
+| `update_time_entry` | escritura, destructiva | diseñada |
+| `delete_time_entry` | escritura, destructiva | diseñada |
+| `create_project_or_task` | escritura | diseñada |
+
+## Ejemplo
+
+El usuario no pide "empieza un temporizador": las `instructions` del servidor indican al agente que
+registre su propio trabajo y lo avise.
+
+```text
+Usuario: Vamos con la portada de la web corporativa, es la T-42.
+Agente:  Registrando tiempo en "[T-42] Maquetar portada" (Web corporativa, ACME).
+```
+
+Llamada que hace el agente y respuesta estructurada del servidor:
+
+```json
+{
+  "tool": "start_timer",
+  "arguments": { "agent": "claude-code/web-acme", "description": "Maquetar portada", "task": "t42" }
+}
+```
+
+```json
+{
+  "block": {
+    "entry_id": "9b1e6c2a-5d1f-4c43-a0f8-2f6f0b7c1d10",
+    "agent": "claude-code/web-acme",
+    "description": "Maquetar portada",
+    "project": "Web corporativa",
+    "task": "[T-42] Maquetar portada",
+    "client": "ACME",
+    "start": "2026-12-04T10:02:00+01:00",
+    "end": "2026-12-04T10:02:00+01:00",
+    "minutes": 0
+  },
+  "extended": false,
+  "closed_previous": null
+}
+```
+
+## Puesta en marcha
+
+Requisitos: Python 3.11 o superior, [uv](https://docs.astral.sh/uv/) y una instancia de Solidtime
+(en la nube o autoalojada) con un token de API personal.
+
+```bash
+cp .env.example .env        # SOLIDTIME_API_TOKEN y, si no es local, SOLIDTIME_BASE_URL
+uv sync
+uv run pytest -q
+```
+
+Conectarlo a Claude Code:
 
 ```bash
 claude mcp add solidtime -- uv --directory "$(pwd)" run solidtime-mcp
 ```
 
-### Streamable HTTP
+Probarlo en el MCP Inspector:
+
+```bash
+npx @modelcontextprotocol/inspector uv --directory "$(pwd)" run solidtime-mcp
+```
+
+Transporte Streamable HTTP (por ahora solo para uso local, sin autenticación):
 
 ```bash
 uv run solidtime-mcp --http   # http://127.0.0.1:3001/mcp
 ```
 
-## Configuration
+### Configuración
 
-| Variable | Required | Default |
+| Variable | Obligatoria | Por defecto |
 |---|---|---|
-| `SOLIDTIME_API_TOKEN` | yes | |
+| `SOLIDTIME_API_TOKEN` | sí | |
 | `SOLIDTIME_BASE_URL` | no | `http://localhost:8000` |
-| `SOLIDTIME_ORGANIZATION_ID` | no | first organization of the user |
+| `SOLIDTIME_ORGANIZATION_ID` | no | primera organización del usuario |
 
-## Roadmap
+## Tests
 
-- [ ] Write tools (start/stop/log) with idempotency checks
-- [ ] Project/client name resolution
-- [ ] Time summaries via `/time-entries/aggregate`
-- [ ] Auth for the HTTP transport
-- [ ] Evals: Claude vs a local model on the same task set
-- [ ] Publish to PyPI and the MCP Registry
+```bash
+uv run pytest -q        # tests en memoria, sin red ni Solidtime
+uv run ruff check .     # lint
+```
 
-## License
+Los tests conectan un cliente MCP real al servidor en memoria y sustituyen la API por un Solidtime
+falso con estado ([`tests/fake_solidtime.py`](tests/fake_solidtime.py)), así que prueban el
+recorrido completo: argumentos del modelo, resolución, llamadas a la API y respuesta estructurada.
 
-MIT
+## Hoja de ruta
+
+- [x] Registro de tiempo por bloques con varios agentes en paralelo
+- [x] Resolución de nombres e IDs de tarea, hora local, errores accionables
+- [ ] Búsqueda, registro de tiempo pasado, resúmenes e importes
+- [ ] Proyectos expuestos también como resource MCP
+- [ ] Transporte HTTP con autenticación y despliegue
+- [ ] Evaluaciones del catálogo con Claude frente a un modelo local
+- [ ] Publicación en PyPI y en el MCP Registry
+
+## Licencia
+
+[MIT](LICENSE)
