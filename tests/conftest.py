@@ -1,6 +1,5 @@
 import pytest
 import respx
-
 from fake_solidtime import FakeSolidtime
 
 

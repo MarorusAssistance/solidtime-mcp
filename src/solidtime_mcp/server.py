@@ -94,9 +94,7 @@ def _block(view: BlockView) -> WorkBlock:
 class ActiveTimers(BaseModel):
     running: bool = Field(description="True if any block is open or the app timer is running")
     open_blocks: list[WorkBlock] = Field(description="Open work blocks, oldest first")
-    app_timer: WorkBlock | None = Field(
-        description="Timer started by the user in the Solidtime app, if any"
-    )
+    app_timer: WorkBlock | None = Field(description="Timer started by the user in the Solidtime app, if any")
     now: str = Field(description="Current local date and time, ISO 8601")
     timezone: str = Field(description="User's timezone from the Solidtime profile")
 
@@ -104,9 +102,7 @@ class ActiveTimers(BaseModel):
 class StartResult(BaseModel):
     block: WorkBlock = Field(description="The block now being tracked")
     extended: bool = Field(description="True if an open block for the same work was extended")
-    closed_previous: WorkBlock | None = Field(
-        description="Block of the same agent closed because the work changed"
-    )
+    closed_previous: WorkBlock | None = Field(description="Block of the same agent closed because the work changed")
 
 
 class StopResult(BaseModel):
@@ -148,9 +144,7 @@ async def start_timer(
     agent: Agent,
     description: Annotated[str, Field(description="What is being done, client-facing. Never the agent name.")],
     project: Annotated[str | None, Field(description="Project name, approximate is fine")] = None,
-    task: Annotated[
-        str | None, Field(description="Task name or AFFiNE ID like T-42; implies its project")
-    ] = None,
+    task: Annotated[str | None, Field(description="Task name or AFFiNE ID like T-42; implies its project")] = None,
     start: LocalTime = None,
 ) -> StartResult:
     """Start tracking a work block for an agent, or keep tracking it.

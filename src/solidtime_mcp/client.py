@@ -101,9 +101,7 @@ class SolidtimeClient:
             else:
                 membership = next((m for m in memberships if m["organization"]["id"] == wanted), None)
                 if membership is None:
-                    raise SolidtimeError(
-                        "SOLIDTIME_ORGANIZATION_ID does not match any organization of the user."
-                    )
+                    raise SolidtimeError("SOLIDTIME_ORGANIZATION_ID does not match any organization of the user.")
             me = await self.me()
             try:
                 timezone = ZoneInfo(me.get("timezone") or "UTC")
@@ -186,7 +184,5 @@ class SolidtimeClient:
 
     async def update_time_entry(self, entry_id: str, data: dict[str, Any]) -> dict[str, Any]:
         org = await self.organization_id()
-        response = await self._request(
-            "PUT", f"/organizations/{org}/time-entries/{entry_id}", json=data
-        )
+        response = await self._request("PUT", f"/organizations/{org}/time-entries/{entry_id}", json=data)
         return self._json(response)["data"]

@@ -4,7 +4,7 @@ The `solidtime` fixture routes every httpx call to an in-memory fake, so Solidti
 does not need to be running.
 """
 
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 import httpx
 import pytest
@@ -17,7 +17,7 @@ pytestmark = pytest.mark.anyio
 
 
 def iso(moment: datetime) -> str:
-    return moment.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return moment.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 async def test_nothing_running(solidtime):
@@ -34,7 +34,7 @@ async def test_nothing_running(solidtime):
 
 async def test_app_timer_is_reported_with_names(solidtime):
     project = solidtime.add_project("Escala Luna")
-    started = datetime.now(timezone.utc) - timedelta(minutes=30)
+    started = datetime.now(UTC) - timedelta(minutes=30)
     solidtime.active = {
         "id": "te-1",
         "start": iso(started),
@@ -71,9 +71,7 @@ async def test_open_blocks_are_listed_per_agent(solidtime):
 
 @respx.mock
 async def test_invalid_token_reaches_the_model():
-    respx.route(host="solidtime.test").mock(
-        return_value=httpx.Response(401, json={"message": "Unauthenticated."})
-    )
+    respx.route(host="solidtime.test").mock(return_value=httpx.Response(401, json={"message": "Unauthenticated."}))
     async with Client(mcp) as client:
         result = await client.call_tool("get_active_timer", {})
 

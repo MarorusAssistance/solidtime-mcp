@@ -67,9 +67,7 @@ def resolve(
         return found[0]
     if found:
         names = ", ".join(label(r) for r in found[:MAX_CANDIDATES])
-        raise ResolutionError(
-            f"'{query}' matches several {kind}s: {names}. Ask the user which one they mean."
-        )
+        raise ResolutionError(f"'{query}' matches several {kind}s: {names}. Ask the user which one they mean.")
     by_name = {normalize(r["name"]): r for r in records}
     close = difflib.get_close_matches(normalize(query), list(by_name), n=MAX_CANDIDATES, cutoff=0.4)
     if close:

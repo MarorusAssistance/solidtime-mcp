@@ -21,9 +21,7 @@ class Settings:
         load_dotenv(PROJECT_ROOT / ".env", override=False)
         token = os.environ.get("SOLIDTIME_API_TOKEN", "").strip()
         if not token:
-            raise RuntimeError(
-                "SOLIDTIME_API_TOKEN is missing. Create an API token in your Solidtime profile."
-            )
+            raise RuntimeError("SOLIDTIME_API_TOKEN is missing. Create an API token in your Solidtime profile.")
         return cls(
             base_url=os.environ.get("SOLIDTIME_BASE_URL", "http://localhost:8000").rstrip("/"),
             api_token=token,

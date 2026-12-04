@@ -1,6 +1,6 @@
 """Unit tests for name resolution and time conversion."""
 
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -63,7 +63,7 @@ def test_explicit_offset_is_respected():
 
 
 def test_api_format_has_no_microseconds():
-    assert to_api(datetime(2026, 1, 2, 3, 4, 5, 999, tzinfo=timezone.utc)) == "2026-01-02T03:04:05Z"
+    assert to_api(datetime(2026, 1, 2, 3, 4, 5, 999, tzinfo=UTC)) == "2026-01-02T03:04:05Z"
 
 
 def test_invalid_time_explains_the_format():

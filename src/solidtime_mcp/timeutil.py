@@ -1,6 +1,6 @@
 """Conversion between the user's local time and the UTC format the Solidtime API expects."""
 
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from zoneinfo import ZoneInfo
 
 from mcp.server.mcpserver.exceptions import ToolError
@@ -9,7 +9,7 @@ API_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
 
 
 def utcnow() -> datetime:
-    return datetime.now(timezone.utc)
+    return datetime.now(UTC)
 
 
 def parse_local(value: str, tz: ZoneInfo) -> datetime:
@@ -27,7 +27,7 @@ def parse_local(value: str, tz: ZoneInfo) -> datetime:
 
 def to_api(moment: datetime) -> str:
     """Format a timezone-aware datetime as the UTC string the API accepts."""
-    return moment.astimezone(timezone.utc).strftime(API_FORMAT)
+    return moment.astimezone(UTC).strftime(API_FORMAT)
 
 
 def from_api(value: str) -> datetime:

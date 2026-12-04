@@ -106,7 +106,7 @@ class Tracker:
         client = clients.get((project or {}).get("client_id") or "")
         agent = next(
             (
-                tags[t][len(AGENT_TAG_PREFIX):]
+                tags[t][len(AGENT_TAG_PREFIX) :]
                 for t in entry.get("tags") or []
                 if tags.get(t, "").startswith(AGENT_TAG_PREFIX)
             ),

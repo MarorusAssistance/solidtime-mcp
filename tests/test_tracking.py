@@ -1,18 +1,18 @@
 """start_timer and stop_timer against the in-memory Solidtime."""
 
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 import pytest
+from fake_solidtime import MEMBER
 from mcp import Client
 
-from fake_solidtime import MEMBER
 from solidtime_mcp.server import mcp
 
 pytestmark = pytest.mark.anyio
 
 
 def iso(moment: datetime) -> str:
-    return moment.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return moment.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def open_entries(solidtime):
@@ -41,9 +41,7 @@ async def test_start_creates_zero_length_block_with_tags_and_billable(solidtime)
     assert entry["start"] == entry["end"]
     assert entry["billable"] is True
     assert entry["description"] == "Maquetar portada"
-    assert {solidtime.tag_named("agent:designer")["id"], solidtime.tag_named("mcp:open")["id"]} == set(
-        entry["tags"]
-    )
+    assert {solidtime.tag_named("agent:designer")["id"], solidtime.tag_named("mcp:open")["id"]} == set(entry["tags"])
     assert data["block"]["project"] == "Escala Luna"
     assert data["block"]["client"] == "ACME"
     assert data["extended"] is False
@@ -60,9 +58,7 @@ async def test_agent_name_never_goes_into_the_description(solidtime):
 async def test_same_work_extends_the_open_block(solidtime):
     async with Client(mcp) as client:
         await start(client, agent="designer", description="Cover")
-        solidtime.entries[0]["start"] = solidtime.entries[0]["end"] = iso(
-            datetime.now(timezone.utc) - timedelta(minutes=20)
-        )
+        solidtime.entries[0]["start"] = solidtime.entries[0]["end"] = iso(datetime.now(UTC) - timedelta(minutes=20))
         data = await start(client, agent="designer", description="Cover")
 
     assert len(solidtime.entries) == 1
@@ -93,7 +89,7 @@ async def test_parallel_agents_do_not_close_each_other(solidtime):
 async def test_stale_block_is_not_stretched(solidtime):
     async with Client(mcp) as client:
         await start(client, agent="designer", description="Cover")
-        yesterday = iso(datetime.now(timezone.utc) - timedelta(hours=20))
+        yesterday = iso(datetime.now(UTC) - timedelta(hours=20))
         solidtime.entries[0]["start"] = solidtime.entries[0]["end"] = yesterday
         data = await start(client, agent="designer", description="Cover")
 
@@ -212,7 +208,7 @@ async def test_stop_with_end_before_start_changes_nothing(solidtime):
 async def test_stale_block_closes_at_last_update_with_note(solidtime):
     async with Client(mcp) as client:
         await start(client, agent="designer", description="Cover")
-        last = iso(datetime.now(timezone.utc) - timedelta(hours=14))
+        last = iso(datetime.now(UTC) - timedelta(hours=14))
         solidtime.entries[0]["start"] = solidtime.entries[0]["end"] = last
         result = await client.call_tool("stop_timer", {"agent": "designer"})
 
