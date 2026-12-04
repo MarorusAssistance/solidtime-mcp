@@ -2,6 +2,7 @@
 
 import itertools
 import json
+from datetime import UTC, datetime
 from typing import Any
 
 import httpx
@@ -35,13 +36,16 @@ class FakeSolidtime:
         self.clients.append(record)
         return record
 
-    def add_project(self, name: str, *, billable: bool = True, client: dict | None = None) -> dict[str, Any]:
+    def add_project(
+        self, name: str, *, billable: bool = True, client: dict | None = None, rate: int | None = None
+    ) -> dict[str, Any]:
         record = {
             "id": self._id("project"),
             "name": name,
             "is_billable": billable,
             "is_archived": False,
             "client_id": client["id"] if client else None,
+            "billable_rate": rate,
         }
         self.projects.append(record)
         return record
@@ -50,6 +54,25 @@ class FakeSolidtime:
         record = {"id": self._id("task"), "name": name, "project_id": project["id"], "is_done": False}
         self.tasks.append(record)
         return record
+
+    def add_entry(
+        self, start: str, end: str, *, project: dict | None = None, task: dict | None = None, **extra: Any
+    ) -> dict[str, Any]:
+        entry = {
+            "id": self._id("entry"),
+            "member_id": MEMBER,
+            "user_id": USER,
+            "start": start,
+            "end": end,
+            "description": extra.pop("description", "Work"),
+            "project_id": project["id"] if project else None,
+            "task_id": task["id"] if task else None,
+            "billable": bool(project and project["is_billable"]),
+            "tags": extra.pop("tags", []),
+            **extra,
+        }
+        self.entries.append(entry)
+        return entry
 
     def tag_named(self, name: str) -> dict[str, Any] | None:
         return next((t for t in self.tags if t["name"] == name), None)
@@ -82,8 +105,12 @@ class FakeSolidtime:
             if request.method == "POST":
                 return self._create_entry(json.loads(request.content))
             return self._list_entries(request)
+        if path == f"{org}/time-entries/aggregate":
+            return self._aggregate(request)
         if path.startswith(f"{org}/time-entries/") and request.method == "PUT":
             return self._update_entry(path.rsplit("/", 1)[1], json.loads(request.content))
+        if path.startswith(f"{org}/time-entries/") and request.method == "DELETE":
+            return self._delete_entry(path.rsplit("/", 1)[1])
         return httpx.Response(404, json={"message": f"Unexpected route {request.method} {path}"})
 
     @staticmethod
@@ -99,14 +126,92 @@ class FakeSolidtime:
         getattr(self, resource).append(record)
         return self._ok(record, 201)
 
-    def _list_entries(self, request: httpx.Request) -> httpx.Response:
-        params = request.url.params
+    def _filtered(self, params: httpx.QueryParams) -> list[dict[str, Any]]:
+        """Entries matching the filters the API supports; start/end compare the entry start."""
         entries = [e for e in self.entries if e["member_id"] == params.get("member_id")]
+        if params.get("start"):
+            entries = [e for e in entries if e["start"] >= params["start"]]
+        if params.get("end"):
+            entries = [e for e in entries if e["start"] <= params["end"]]
+        for key, field in (("project_ids[]", "project_id"), ("task_ids[]", "task_id")):
+            wanted = params.get_list(key)
+            if wanted:
+                entries = [e for e in entries if e.get(field) in wanted]
+        client_ids = params.get_list("client_ids[]")
+        if client_ids:
+            by_project = {p["id"]: p.get("client_id") for p in self.projects}
+            entries = [e for e in entries if by_project.get(e.get("project_id")) in client_ids]
         tag_ids = params.get_list("tag_ids[]")
         if tag_ids:
             entries = [e for e in entries if set(tag_ids) & set(e["tags"])]
-        limit = int(params.get("limit", 150))
+        return entries
+
+    def _list_entries(self, request: httpx.Request) -> httpx.Response:
+        entries = sorted(self._filtered(request.url.params), key=lambda e: e["start"], reverse=True)
+        limit = int(request.url.params.get("limit", 100))
         return httpx.Response(200, json={"data": entries[:limit], "meta": {"total": len(entries)}})
+
+    @staticmethod
+    def _seconds(entry: dict[str, Any]) -> int:
+        start = datetime.fromisoformat(entry["start"].replace("Z", "+00:00"))
+        end = datetime.fromisoformat(entry["end"].replace("Z", "+00:00")) if entry.get("end") else datetime.now(UTC)
+        return int((end - start).total_seconds())
+
+    def _cost(self, entry: dict[str, Any]) -> int:
+        project = next((p for p in self.projects if p["id"] == entry.get("project_id")), None)
+        rate = (project or {}).get("billable_rate") or 0
+        return round(self._seconds(entry) / 3600 * rate) if entry.get("billable") else 0
+
+    def _aggregate(self, request: httpx.Request) -> httpx.Response:
+        entries = self._filtered(request.url.params)
+        group = request.url.params.get("group")
+        clients = {p["id"]: p.get("client_id") for p in self.projects}
+
+        def keys(entry: dict[str, Any]) -> list[str | None]:
+            if group == "project":
+                return [entry.get("project_id")]
+            if group == "task":
+                return [entry.get("task_id")]
+            if group == "client":
+                return [clients.get(entry.get("project_id"))]
+            if group == "day":
+                return [entry["start"][:10]]
+            if group == "tag":
+                return list(entry["tags"]) or [None]
+            return []
+
+        grouped: dict[str | None, list[int]] = {}
+        for entry in entries:
+            for key in keys(entry):
+                bucket = grouped.setdefault(key, [0, 0])
+                bucket[0] += self._seconds(entry)
+                bucket[1] += self._cost(entry)
+        any_rate = any(p.get("billable_rate") for p in self.projects)
+        data = {
+            "seconds": sum(self._seconds(e) for e in entries),
+            "cost": sum(self._cost(e) for e in entries) if any_rate else None,
+            "grouped_type": group,
+            "grouped_data": [
+                {
+                    "key": k,
+                    "seconds": v[0],
+                    "cost": v[1] if any_rate else None,
+                    "grouped_type": None,
+                    "grouped_data": None,
+                }
+                for k, v in grouped.items()
+            ]
+            if group
+            else None,
+        }
+        return self._ok(data)
+
+    def _delete_entry(self, entry_id: str) -> httpx.Response:
+        entry = next((e for e in self.entries if e["id"] == entry_id), None)
+        if entry is None:
+            return httpx.Response(404, json={"message": "Not found"})
+        self.entries.remove(entry)
+        return httpx.Response(204)
 
     def _create_entry(self, body: dict[str, Any]) -> httpx.Response:
         missing = [k for k in ("member_id", "start", "billable") if k not in body]

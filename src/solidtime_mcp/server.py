@@ -11,15 +11,17 @@ import sys
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from dataclasses import asdict, dataclass
-from typing import Annotated, TypeVar
+from typing import Annotated, Literal, TypeVar
 
 from mcp.server import MCPServer
 from mcp.server.mcpserver import Context
 from mcp.types import ToolAnnotations
 from pydantic import BaseModel, Field
 
+from .catalog import Catalog, CatalogItem
 from .client import SolidtimeClient
 from .config import Settings
+from .entries import Entries, GroupBy
 from .timeutil import to_local_iso, utcnow
 from .tracking import BlockView, Tracker
 
@@ -28,15 +30,29 @@ from .tracking import BlockView, Tracker
 class AppContext:
     solidtime: SolidtimeClient
     tracker: Tracker
+    catalog: Catalog
+    entries: Entries
+
+
+# The SDK does not inject Context into static resources, so they read the shared
+# application state from here. It is set while the server is running.
+_running_app: AppContext | None = None
 
 
 @asynccontextmanager
 async def lifespan(server: MCPServer) -> AsyncIterator[AppContext]:
     """A single HTTP client shared for the whole server lifetime."""
+    global _running_app
     client = SolidtimeClient(Settings.from_env())
+    tracker = Tracker(client)
+    app = AppContext(
+        solidtime=client, tracker=tracker, catalog=Catalog(client, tracker), entries=Entries(client, tracker)
+    )
+    _running_app = app
     try:
-        yield AppContext(solidtime=client, tracker=Tracker(client))
+        yield app
     finally:
+        _running_app = None
         await client.aclose()
 
 
@@ -49,9 +65,12 @@ mcp = MCPServer(
         "begin a task, again when the task changes (it closes the previous block) and after each "
         "significant step (it extends the current block). Call stop_timer when the work ends. "
         "After starting or switching, tell the user in one short line what you are logging. "
-        "Descriptions are client-facing: describe the work and never mention the agent. Pass "
-        "projects and tasks by name; if a name is ambiguous, ask the user. Times without a "
-        "timezone are the user's local time; get_active_timer returns the current local time."
+        "Use log_time for work that already happened and summarize_time for totals and amounts; "
+        "never sum entries yourself. Descriptions are client-facing: describe the work and never "
+        "mention the agent. Pass projects and tasks by name; if a name is ambiguous, ask the user, "
+        "and use find_projects_and_tasks before create_project_or_task. Ask the user before "
+        "deleting or rewriting entries. Times without a timezone are the user's local time; "
+        "get_active_timer returns the current local time."
     ),
     lifespan=lifespan,
 )
@@ -182,6 +201,268 @@ async def stop_timer(ctx: Context[AppContext], agent: Agent, end: LocalTime = No
         block=_block(outcome.block) if outcome.block else None,
         note=outcome.note,
     )
+
+
+# --- Catalog -----------------------------------------------------------------
+
+
+class CatalogMatch(BaseModel):
+    kind: str = Field(description="project, task or client")
+    name: str
+    project: str | None = Field(description="Project of a task")
+    client: str | None = Field(description="Client of a project or of a task's project")
+    billable: bool | None
+    done: bool | None = Field(description="Task finished, or project/client archived")
+
+
+def _match(item: CatalogItem) -> CatalogMatch:
+    return CatalogMatch(**asdict(item))
+
+
+class SearchResult(BaseModel):
+    matches: list[CatalogMatch] = Field(description="Up to 15 matches, best first")
+    total: int = Field(description="Number of matches before the limit")
+
+
+class CreateResult(BaseModel):
+    item: CatalogMatch
+    created: bool = Field(description="False if it already existed and was returned instead")
+
+
+@mcp.tool(annotations=ToolAnnotations(read_only_hint=True, open_world_hint=False))
+@dedent_doc
+async def find_projects_and_tasks(
+    ctx: Context[AppContext],
+    query: Annotated[
+        str | None, Field(description="Approximate name or AFFiNE task ID like T-42. Omit to list everything.")
+    ] = None,
+    kind: Annotated[Literal["project", "task", "client", "any"], Field(description="What to look for")] = "any",
+    include_done: Annotated[bool, Field(description="Include finished tasks and archived projects")] = False,
+) -> SearchResult:
+    """Find projects, tasks and clients by approximate name, or list pending ones.
+
+    Use it for "what tasks are pending?", to check a name before tracking or creating,
+    or when the user is unsure of a task ID.
+    """
+    outcome = await ctx.request_context.lifespan_context.catalog.find(query, kind, include_done)
+    return SearchResult(matches=[_match(m) for m in outcome.matches], total=outcome.total)
+
+
+@mcp.tool(
+    annotations=ToolAnnotations(
+        read_only_hint=False, destructive_hint=False, idempotent_hint=True, open_world_hint=False
+    )
+)
+@dedent_doc
+async def create_project_or_task(
+    ctx: Context[AppContext],
+    kind: Annotated[Literal["project", "task"], Field(description="What to create")],
+    name: Annotated[str, Field(description="Name. For AFFiNE tasks keep the '[T-42] Title' format.")],
+    project: Annotated[str | None, Field(description="Project of the new task; required for tasks")] = None,
+    client: Annotated[str | None, Field(description="Existing client of the new project")] = None,
+    billable: Annotated[
+        bool | None, Field(description="New project is billable. Defaults to true when it has a client.")
+    ] = None,
+) -> CreateResult:
+    """Create a project or a task, unless one with the same name already exists.
+
+    Call find_projects_and_tasks first and confirm with the user before creating.
+    """
+    outcome = await ctx.request_context.lifespan_context.catalog.create(
+        kind, name, project=project, client=client, billable=billable
+    )
+    return CreateResult(item=_match(outcome.item), created=outcome.created)
+
+
+# --- Past entries ------------------------------------------------------------
+
+
+class LogResult(BaseModel):
+    entry: WorkBlock
+    overlapping_entries: list[WorkBlock] = Field(
+        description="Existing entries that overlap the new one. Tell the user; it may be a duplicate."
+    )
+
+
+class EntryList(BaseModel):
+    entries: list[WorkBlock] = Field(description="Newest first")
+    total: int = Field(description="Entries in the range before the limit")
+    truncated: bool
+
+
+class DeleteResult(BaseModel):
+    deleted: bool = Field(description="False if the entry did not exist")
+    entry_id: str
+
+
+@mcp.tool(annotations=ToolAnnotations(read_only_hint=False, destructive_hint=False, open_world_hint=False))
+@dedent_doc
+async def log_time(
+    ctx: Context[AppContext],
+    description: Annotated[str, Field(description="What was done, client-facing. Never the agent name.")],
+    start: Annotated[str, Field(description="Local start time as YYYY-MM-DDTHH:MM")],
+    end: Annotated[str | None, Field(description="Local end time. Pass end or minutes, not both.")] = None,
+    minutes: Annotated[int | None, Field(description="Duration in minutes. Pass end or minutes, not both.")] = None,
+    project: Annotated[str | None, Field(description="Project name, approximate is fine")] = None,
+    task: Annotated[str | None, Field(description="Task name or AFFiNE ID like T-42; implies its project")] = None,
+    agent: Annotated[str | None, Field(description="Agent that did the work, if any")] = None,
+) -> LogResult:
+    """Record work that already happened, such as "log 2 hours to ACME yesterday afternoon".
+
+    Each call creates a new entry. Overlapping entries are reported, not blocked.
+    """
+    outcome = await ctx.request_context.lifespan_context.entries.log(
+        description, start, end=end, minutes=minutes, project=project, task=task, agent=agent
+    )
+    return LogResult(entry=_block(outcome.entry), overlapping_entries=[_block(e) for e in outcome.overlapping_entries])
+
+
+@mcp.tool(annotations=ToolAnnotations(read_only_hint=True, open_world_hint=False))
+@dedent_doc
+async def list_time_entries(
+    ctx: Context[AppContext],
+    since: Annotated[str, Field(description="Local date or time; entries starting from then")],
+    until: Annotated[str | None, Field(description="Local date or time. Defaults to now.")] = None,
+    project: Annotated[str | None, Field(description="Only this project")] = None,
+    task: Annotated[str | None, Field(description="Only this task")] = None,
+    limit: Annotated[int, Field(description="Maximum entries, up to 50")] = 20,
+) -> EntryList:
+    """List individual time entries in a range, newest first, with their entry_id.
+
+    Use it to review or correct entries. For totals use summarize_time instead.
+    """
+    outcome = await ctx.request_context.lifespan_context.entries.list_entries(
+        since, until=until, project=project, task=task, limit=limit
+    )
+    return EntryList(entries=[_block(e) for e in outcome.entries], total=outcome.total, truncated=outcome.truncated)
+
+
+@mcp.tool(
+    annotations=ToolAnnotations(
+        read_only_hint=False, destructive_hint=True, idempotent_hint=True, open_world_hint=False
+    )
+)
+@dedent_doc
+async def update_time_entry(
+    ctx: Context[AppContext],
+    entry_id: Annotated[str, Field(description="From list_time_entries")],
+    description: Annotated[str | None, Field(description="New description")] = None,
+    project: Annotated[str | None, Field(description="Move to this project")] = None,
+    task: Annotated[str | None, Field(description="Move to this task; implies its project")] = None,
+    start: Annotated[str | None, Field(description="New local start time")] = None,
+    end: Annotated[str | None, Field(description="New local end time")] = None,
+) -> WorkBlock:
+    """Correct an existing time entry. Only the fields passed change.
+
+    Confirm with the user before changing entries they did not just mention.
+    """
+    view = await ctx.request_context.lifespan_context.entries.update(
+        entry_id, description=description, project=project, task=task, start=start, end=end
+    )
+    return _block(view)
+
+
+@mcp.tool(
+    annotations=ToolAnnotations(
+        read_only_hint=False, destructive_hint=True, idempotent_hint=True, open_world_hint=False
+    )
+)
+@dedent_doc
+async def delete_time_entry(
+    ctx: Context[AppContext],
+    entry_id: Annotated[str, Field(description="From list_time_entries")],
+) -> DeleteResult:
+    """Delete a time entry permanently. Ask the user to confirm first."""
+    deleted = await ctx.request_context.lifespan_context.entries.delete(entry_id)
+    return DeleteResult(deleted=deleted, entry_id=entry_id)
+
+
+# --- Summary -----------------------------------------------------------------
+
+
+class SummaryGroupModel(BaseModel):
+    name: str
+    minutes: int
+    hours: float
+    amount: float | None = Field(description="In the organization's currency, if known")
+
+
+class Summary(BaseModel):
+    since: str | None = Field(description="Local start of the range; null means since the beginning")
+    until: str
+    group_by: str
+    total_minutes: int
+    total_hours: float
+    amount_total: float | None
+    rate_source: str = Field(description="parameter (hourly_rate), solidtime (rates set there) or none")
+    groups: list[SummaryGroupModel] = Field(description="Largest first, or by date for day; at most 30")
+
+
+@mcp.tool(annotations=ToolAnnotations(read_only_hint=True, open_world_hint=False))
+@dedent_doc
+async def summarize_time(
+    ctx: Context[AppContext],
+    since: Annotated[
+        str | None,
+        Field(description="Local date or time. Omitted: this week, or all time if a filter is given."),
+    ] = None,
+    until: Annotated[str | None, Field(description="Local date or time. Defaults to now.")] = None,
+    group_by: Annotated[GroupBy, Field(description="How to break down the total")] = "project",
+    project: Annotated[str | None, Field(description="Only this project")] = None,
+    task: Annotated[str | None, Field(description="Only this task")] = None,
+    client: Annotated[str | None, Field(description="Only this client")] = None,
+    agent: Annotated[str | None, Field(description="Only time tracked by this agent")] = None,
+    hourly_rate: Annotated[
+        float | None, Field(description="Rate to compute amounts, e.g. 40 for 40 €/h. Overrides Solidtime rates.")
+    ] = None,
+) -> Summary:
+    """Total tracked time, already aggregated, with optional amounts.
+
+    Use it for "how much this week?", "hours for ACME in October", "how much do I bill
+    at 40 €/h?", "which task took longest?" or "how much did each agent work?".
+    """
+    outcome = await ctx.request_context.lifespan_context.entries.summarize(
+        since=since,
+        until=until,
+        group_by=group_by,
+        project=project,
+        task=task,
+        client=client,
+        agent=agent,
+        hourly_rate=hourly_rate,
+    )
+    data = asdict(outcome)
+    data["groups"] = [SummaryGroupModel(**g) for g in data["groups"]]
+    return Summary(**data)
+
+
+# --- Resources ---------------------------------------------------------------
+
+
+@mcp.resource(
+    "solidtime://projects",
+    name="projects",
+    description="Active projects with their client and pending tasks, to attach as context.",
+    mime_type="text/markdown",
+)
+async def projects_resource() -> str:
+    if _running_app is None:
+        raise RuntimeError("The server is not running.")
+    client = _running_app.solidtime
+    projects = [p for p in await client.catalog("projects") if not p.get("is_archived")]
+    tasks = await client.catalog("tasks")
+    clients = {c["id"]: c["name"] for c in await client.catalog("clients")}
+    if not projects:
+        return "# Projects\n\nNo active projects."
+    lines = ["# Projects", ""]
+    for project in sorted(projects, key=lambda p: p["name"].casefold()):
+        owner = clients.get(project.get("client_id") or "")
+        billing = "billable" if project.get("is_billable") else "not billable"
+        lines.append(f"## {project['name']}" + (f" ({owner})" if owner else "") + f", {billing}")
+        pending = sorted(t["name"] for t in tasks if t["project_id"] == project["id"] and not t.get("is_done"))
+        lines += [f"- {name}" for name in pending] or ["- No pending tasks"]
+        lines.append("")
+    return "\n".join(lines)
 
 
 def main() -> None:

@@ -12,8 +12,9 @@ registren tiempo de trabajo por su cuenta, a la vez y sin pisarse.
 
 [English version](README.en.md)
 
-> Estado: en desarrollo activo. El núcleo de registro de tiempo está implementado y probado; el
-> resto del catálogo está diseñado y en camino (ver [Herramientas](#herramientas)).
+> Estado: catálogo completo (10 herramientas y 1 resource), probado en CI y contra una instancia real
+> de Solidtime. Próximos pasos: despliegue por HTTP con autenticación y evaluaciones con modelos
+> locales (ver [Hoja de ruta](#hoja-de-ruta)).
 
 ## Qué resuelve
 
@@ -53,6 +54,8 @@ flowchart LR
         T["server.py<br/>herramientas, schemas<br/>e instrucciones"] --> K["tracking.py<br/>bloques por agente"]
         K --> R["resolve.py<br/>nombres e IDs de tarea"]
         K --> Z["timeutil.py<br/>hora local y UTC"]
+        T --> E["catalog.py · entries.py<br/>búsqueda, registro<br/>y resúmenes"]
+        E --> K
         K --> H["client.py<br/>httpx, caché, errores"]
     end
 
@@ -63,6 +66,8 @@ flowchart LR
 |---|---|
 | [`server.py`](src/solidtime_mcp/server.py) | `MCPServer` del SDK oficial: herramientas, modelos de salida, anotaciones, `instructions` y transportes. Un único cliente HTTP compartido mediante `lifespan`. |
 | [`tracking.py`](src/solidtime_mcp/tracking.py) | Bloques de trabajo: abrir, alargar, cambiar de tarea y cerrar por agente. |
+| [`catalog.py`](src/solidtime_mcp/catalog.py) | Buscar proyectos, tareas y clientes, y crearlos sin duplicar. |
+| [`entries.py`](src/solidtime_mcp/entries.py) | Tiempo pasado: registrar con aviso de solapes, listar, corregir, borrar y resumir con importes. |
 | [`resolve.py`](src/solidtime_mcp/resolve.py) | Búsqueda tolerante de proyectos y tareas, por niveles, con candidatos si hay ambigüedad. |
 | [`timeutil.py`](src/solidtime_mcp/timeutil.py) | Conversión entre la hora local del usuario y el formato UTC de la API. |
 | [`client.py`](src/solidtime_mcp/client.py) | Cliente de la API: contexto del usuario, listados paginados con caché y traducción de errores. |
@@ -74,13 +79,20 @@ flowchart LR
 | `get_active_timer` | lectura | ✅ |
 | `start_timer` | escritura | ✅ |
 | `stop_timer` | escritura, idempotente | ✅ |
-| `find_projects_and_tasks` | lectura | diseñada |
-| `log_time` | escritura | diseñada |
-| `list_time_entries` | lectura | diseñada |
-| `summarize_time` | lectura | diseñada |
-| `update_time_entry` | escritura, destructiva | diseñada |
-| `delete_time_entry` | escritura, destructiva | diseñada |
-| `create_project_or_task` | escritura | diseñada |
+| `find_projects_and_tasks` | lectura | ✅ |
+| `log_time` | escritura | ✅ |
+| `list_time_entries` | lectura | ✅ |
+| `summarize_time` | lectura | ✅ |
+| `update_time_entry` | escritura, destructiva | ✅ |
+| `delete_time_entry` | escritura, destructiva | ✅ |
+| `create_project_or_task` | escritura, idempotente | ✅ |
+
+Y un resource, `solidtime://projects`: los proyectos activos con su cliente y sus tareas pendientes,
+para adjuntarlos como contexto (en Claude Code, con `@`) en vez de que el modelo tenga que buscarlos.
+
+Algunas preguntas que responde `summarize_time` sin cargar entradas sueltas en el contexto:
+"¿cuántas horas llevo esta semana?", "¿cuánto facturo a ACME en octubre a 40 €/h?", "¿qué tarea
+nos ha llevado más?" o "¿cuánto ha trabajado cada agente?".
 
 ## Ejemplo
 
@@ -171,8 +183,8 @@ recorrido completo: argumentos del modelo, resolución, llamadas a la API y resp
 
 - [x] Registro de tiempo por bloques con varios agentes en paralelo
 - [x] Resolución de nombres e IDs de tarea, hora local, errores accionables
-- [ ] Búsqueda, registro de tiempo pasado, resúmenes e importes
-- [ ] Proyectos expuestos también como resource MCP
+- [x] Búsqueda, registro de tiempo pasado, corrección, resúmenes e importes
+- [x] Proyectos expuestos también como resource MCP
 - [ ] Transporte HTTP con autenticación y despliegue
 - [ ] Evaluaciones del catálogo con Claude frente a un modelo local
 - [ ] Publicación en PyPI y en el MCP Registry

@@ -146,14 +146,18 @@ class SolidtimeClient:
         self._catalog[resource] = (monotonic(), items)
         return items
 
-    async def create_tag(self, name: str) -> dict[str, Any]:
+    async def create_catalog_item(self, resource: str, data: dict[str, Any]) -> dict[str, Any]:
+        """Create a project, task, client or tag and add it to the cached catalog."""
         org = await self.organization_id()
-        response = await self._request("POST", f"/organizations/{org}/tags", json={"name": name})
-        tag = self._json(response)["data"]
-        cached = self._catalog.get("tags")
+        response = await self._request("POST", f"/organizations/{org}/{resource}", json=data)
+        item = self._json(response)["data"]
+        cached = self._catalog.get(resource)
         if cached:
-            cached[1].append(tag)
-        return tag
+            cached[1].append(item)
+        return item
+
+    async def create_tag(self, name: str) -> dict[str, Any]:
+        return await self.create_catalog_item("tags", {"name": name})
 
     # --- Time entries -------------------------------------------------------
 
@@ -166,12 +170,16 @@ class SolidtimeClient:
 
     async def time_entries(self, params: dict[str, Any]) -> list[dict[str, Any]]:
         """Time entries of the user's member, filtered by the given query params."""
+        return (await self.time_entries_page(params))[0]
+
+    async def time_entries_page(self, params: dict[str, Any]) -> tuple[list[dict[str, Any]], int]:
+        """Time entries of the user's member and the total count before the limit."""
         ctx = await self.context()
         body = await self._get_json(
             f"/organizations/{ctx.organization_id}/time-entries",
             {"member_id": ctx.member_id, **params},
         )
-        return body["data"]
+        return body["data"], body.get("meta", {}).get("total", len(body["data"]))
 
     async def create_time_entry(self, data: dict[str, Any]) -> dict[str, Any]:
         ctx = await self.context()
@@ -185,4 +193,24 @@ class SolidtimeClient:
     async def update_time_entry(self, entry_id: str, data: dict[str, Any]) -> dict[str, Any]:
         org = await self.organization_id()
         response = await self._request("PUT", f"/organizations/{org}/time-entries/{entry_id}", json=data)
+        if response.status_code == 404:
+            raise SolidtimeError(f"No time entry with id '{entry_id}'. Use list_time_entries to find it.")
         return self._json(response)["data"]
+
+    async def delete_time_entry(self, entry_id: str) -> bool:
+        """Delete an entry; False if it did not exist, so repeating the call is safe."""
+        org = await self.organization_id()
+        response = await self._request("DELETE", f"/organizations/{org}/time-entries/{entry_id}")
+        if response.status_code == 404:
+            return False
+        self._json(response)
+        return True
+
+    async def aggregate(self, params: dict[str, Any]) -> dict[str, Any]:
+        """Aggregated seconds and cost of the user's entries, optionally grouped."""
+        ctx = await self.context()
+        body = await self._get_json(
+            f"/organizations/{ctx.organization_id}/time-entries/aggregate",
+            {"member_id": ctx.member_id, **params},
+        )
+        return body["data"]

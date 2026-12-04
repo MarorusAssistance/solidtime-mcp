@@ -12,8 +12,9 @@ on their own, in parallel, without stepping on each other.
 
 [Versión en español](README.md)
 
-> Status: under active development. The time-tracking core is implemented and tested; the rest of
-> the catalogue is designed and on its way (see [Tools](#tools)).
+> Status: full catalogue (10 tools and 1 resource), tested in CI and against a real solidtime
+> instance. Next: HTTP deployment with authentication and evals with local models (see
+> [Roadmap](#roadmap)).
 
 ## What it solves
 
@@ -53,6 +54,8 @@ flowchart LR
         T["server.py<br/>tools, schemas<br/>and instructions"] --> K["tracking.py<br/>per-agent blocks"]
         K --> R["resolve.py<br/>names and task IDs"]
         K --> Z["timeutil.py<br/>local time and UTC"]
+        T --> E["catalog.py · entries.py<br/>search, logging<br/>and summaries"]
+        E --> K
         K --> H["client.py<br/>httpx, cache, errors"]
     end
 
@@ -66,13 +69,16 @@ flowchart LR
 | `get_active_timer` | read | ✅ |
 | `start_timer` | write | ✅ |
 | `stop_timer` | write, idempotent | ✅ |
-| `find_projects_and_tasks` | read | designed |
-| `log_time` | write | designed |
-| `list_time_entries` | read | designed |
-| `summarize_time` | read | designed |
-| `update_time_entry` | write, destructive | designed |
-| `delete_time_entry` | write, destructive | designed |
-| `create_project_or_task` | write | designed |
+| `find_projects_and_tasks` | read | ✅ |
+| `log_time` | write | ✅ |
+| `list_time_entries` | read | ✅ |
+| `summarize_time` | read | ✅ |
+| `update_time_entry` | write, destructive | ✅ |
+| `delete_time_entry` | write, destructive | ✅ |
+| `create_project_or_task` | write, idempotent | ✅ |
+
+Plus one resource, `solidtime://projects`: active projects with their client and pending tasks, to
+attach as context (with `@` in Claude Code) instead of making the model search for them.
 
 ## Example
 
@@ -115,8 +121,8 @@ uv run solidtime-mcp --http   # Streamable HTTP on 127.0.0.1:3001/mcp (local onl
 
 - [x] Work-block tracking with parallel agents
 - [x] Name and task-ID resolution, local time, actionable errors
-- [ ] Search, past time logging, summaries and amounts
-- [ ] Projects also exposed as an MCP resource
+- [x] Search, past time logging, corrections, summaries and amounts
+- [x] Projects also exposed as an MCP resource
 - [ ] HTTP transport with authentication, deployed
 - [ ] Catalogue evals: Claude vs a local model
 - [ ] Publish to PyPI and the MCP Registry

@@ -83,10 +83,17 @@ el agente trabaja. Lleva dos etiquetas: `agent:<nombre>` y `mcp:open` mientras s
 | `get_active_timer` | lectura | implementada |
 | `start_timer` | escritura | implementada |
 | `stop_timer` | escritura, idempotente | implementada |
-| `find_projects_and_tasks` | lectura | pendiente |
-| `log_time` | escritura | pendiente |
-| `list_time_entries` | lectura | pendiente |
-| `summarize_time` | lectura | pendiente |
-| `update_time_entry` | escritura, destructiva | pendiente |
-| `delete_time_entry` | escritura, destructiva | pendiente |
-| `create_project_or_task` | escritura | pendiente |
+| `find_projects_and_tasks` | lectura | implementada |
+| `log_time` | escritura | implementada |
+| `list_time_entries` | lectura | implementada |
+| `summarize_time` | lectura | implementada |
+| `update_time_entry` | escritura, destructiva | implementada |
+| `delete_time_entry` | escritura, destructiva | implementada |
+| `create_project_or_task` | escritura, idempotente | implementada |
+
+Además, el resource `solidtime://projects` expone los proyectos activos con su cliente y sus tareas
+pendientes. Es contexto que decide adjuntar el usuario o la aplicación; la herramienta
+`find_projects_and_tasks` es la vía cuando quien decide buscar es el modelo.
+
+`summarize_time` puede agrupar por agente (usando las etiquetas de los bloques) para saber cuánto
+ha trabajado cada uno.

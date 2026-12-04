@@ -71,7 +71,7 @@ class Tracker:
 
     # --- Tags ----------------------------------------------------------------
 
-    async def _tag_id(self, name: str, *, create: bool) -> str | None:
+    async def tag_id(self, name: str, *, create: bool) -> str | None:
         for refresh in (False, True):
             tags = await self._client.catalog("tags", refresh=refresh)
             for tag in tags:
@@ -84,13 +84,13 @@ class Tracker:
     # --- Reading -------------------------------------------------------------
 
     async def open_blocks(self, agent: str | None = None) -> list[Entry]:
-        open_id = await self._tag_id(OPEN_TAG, create=False)
+        open_id = await self.tag_id(OPEN_TAG, create=False)
         if open_id is None:
             return []
         entries = await self._client.time_entries({"tag_ids[]": [open_id], "limit": OPEN_BLOCKS_LIMIT})
         entries = [e for e in entries if open_id in (e.get("tags") or [])]
         if agent is not None:
-            agent_id = await self._tag_id(agent_tag_name(agent), create=False)
+            agent_id = await self.tag_id(agent_tag_name(agent), create=False)
             entries = [e for e in entries if agent_id is not None and agent_id in e["tags"]]
         return sorted(entries, key=lambda e: e["start"])
 
@@ -128,17 +128,17 @@ class Tracker:
 
     # --- Name resolution -----------------------------------------------------
 
-    async def _resolve(self, project: str | None, task: str | None) -> tuple[Entry | None, Entry | None]:
+    async def resolve_names(self, project: str | None, task: str | None) -> tuple[Entry | None, Entry | None]:
         """Resolve names, reloading the catalog once if the cached copy has no match."""
         for refresh in (False, True):
             try:
-                return await self._resolve_once(project, task, refresh=refresh)
+                return await self._resolve_names_once(project, task, refresh=refresh)
             except ResolutionError:
                 if refresh:
                     raise
         raise AssertionError("unreachable")
 
-    async def _resolve_once(
+    async def _resolve_names_once(
         self, project: str | None, task: str | None, *, refresh: bool
     ) -> tuple[Entry | None, Entry | None]:
         projects = [p for p in await self._client.catalog("projects", refresh=refresh) if not p.get("is_archived")]
@@ -191,12 +191,12 @@ class Tracker:
         if not description:
             raise ToolError("description must not be empty: describe the work in a few words.")
 
-        project_record, task_record = await self._resolve(project, task)
+        project_record, task_record = await self.resolve_names(project, task)
         project_id = project_record["id"] if project_record else None
         task_id = task_record["id"] if task_record else None
 
-        open_id = await self._tag_id(OPEN_TAG, create=True)
-        agent_id = await self._tag_id(agent_tag_name(agent), create=True)
+        open_id = await self.tag_id(OPEN_TAG, create=True)
+        agent_id = await self.tag_id(agent_tag_name(agent), create=True)
         assert open_id is not None and agent_id is not None
         current = await self.open_blocks(agent)
 
@@ -260,7 +260,7 @@ class Tracker:
                     f"{to_local_iso(entry_start, ctx.timezone)}. Nothing was changed."
                 )
 
-        open_id = await self._tag_id(OPEN_TAG, create=False)
+        open_id = await self.tag_id(OPEN_TAG, create=False)
         assert open_id is not None
         note = None
         closed: Entry | None = None
