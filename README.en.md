@@ -13,8 +13,8 @@ on their own, in parallel, without stepping on each other.
 [Versión en español](README.md)
 
 > Status: full catalogue (10 tools and 1 resource), tested in CI and against a real solidtime
-> instance. Next: HTTP deployment with authentication and evals with local models (see
-> [Roadmap](#roadmap)).
+> instance, packaged with Docker. Next: authentication for internet access and evals with local
+> models (see [Roadmap](#roadmap)).
 
 ## What it solves
 
@@ -111,11 +111,31 @@ npx @modelcontextprotocol/inspector uv --directory "$(pwd)" run solidtime-mcp   
 uv run solidtime-mcp --http   # Streamable HTTP on 127.0.0.1:3001/mcp (local only, no auth yet)
 ```
 
+### With Docker
+
+```bash
+docker compose up -d --build
+curl http://127.0.0.1:3001/health   # ok
+claude mcp add --transport http solidtime http://127.0.0.1:3001/mcp
+```
+
+- Two-stage uv build, unprivileged user, read-only filesystem and a healthcheck on `/health`.
+  `.env` never ends up in the image.
+- The container reaches solidtime through `host.docker.internal`. If solidtime is not on port
+  8000, set `SOLIDTIME_DOCKER_URL`; solidtime must trust that host
+  (`TRUSTED_HOSTS=host.docker.internal` in its configuration).
+- Until authentication lands, the port is published on `127.0.0.1` only.
+- DNS rebinding protection stays on even when listening on every interface: only `localhost` and
+  the hosts in `SOLIDTIME_MCP_ALLOWED_HOSTS` are accepted.
+
 | Variable | Required | Default |
 |---|---|---|
 | `SOLIDTIME_API_TOKEN` | yes | |
 | `SOLIDTIME_BASE_URL` | no | `http://localhost:8000` |
 | `SOLIDTIME_ORGANIZATION_ID` | no | the user's first organization |
+| `SOLIDTIME_MCP_HOST` | no | `127.0.0.1` (`0.0.0.0` in Docker) |
+| `SOLIDTIME_MCP_PORT` | no | `3001` |
+| `SOLIDTIME_MCP_ALLOWED_HOSTS` | no | `localhost` only |
 
 ## Roadmap
 
@@ -123,7 +143,8 @@ uv run solidtime-mcp --http   # Streamable HTTP on 127.0.0.1:3001/mcp (local onl
 - [x] Name and task-ID resolution, local time, actionable errors
 - [x] Search, past time logging, corrections, summaries and amounts
 - [x] Projects also exposed as an MCP resource
-- [ ] HTTP transport with authentication, deployed
+- [x] HTTP transport in a Docker container with DNS rebinding protection
+- [ ] OAuth and internet access through Cloudflare Tunnel
 - [ ] Catalogue evals: Claude vs a local model
 - [ ] Publish to PyPI and the MCP Registry
 

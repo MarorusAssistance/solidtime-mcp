@@ -13,8 +13,8 @@ registren tiempo de trabajo por su cuenta, a la vez y sin pisarse.
 [English version](README.en.md)
 
 > Estado: catálogo completo (10 herramientas y 1 resource), probado en CI y contra una instancia real
-> de Solidtime. Próximos pasos: despliegue por HTTP con autenticación y evaluaciones con modelos
-> locales (ver [Hoja de ruta](#hoja-de-ruta)).
+> de Solidtime, y empaquetado en Docker. Próximos pasos: autenticación para usarlo desde internet y
+> evaluaciones con modelos locales (ver [Hoja de ruta](#hoja-de-ruta)).
 
 ## Qué resuelve
 
@@ -160,6 +160,25 @@ Transporte Streamable HTTP (por ahora solo para uso local, sin autenticación):
 uv run solidtime-mcp --http   # http://127.0.0.1:3001/mcp
 ```
 
+### Con Docker
+
+El mismo servidor HTTP en un contenedor, junto a un Solidtime que ya corre en la máquina:
+
+```bash
+docker compose up -d --build
+curl http://127.0.0.1:3001/health   # ok
+claude mcp add --transport http solidtime http://127.0.0.1:3001/mcp
+```
+
+- La imagen se construye en dos etapas con uv, corre con un usuario sin privilegios, con el sistema
+  de archivos en solo lectura y un healthcheck sobre `/health`. `.env` nunca entra en la imagen.
+- El contenedor llega a Solidtime por `host.docker.internal`. Si Solidtime no está en el puerto
+  8000, se indica con `SOLIDTIME_DOCKER_URL`, y Solidtime tiene que aceptar ese host
+  (`TRUSTED_HOSTS=host.docker.internal` en su configuración).
+- Mientras no haya autenticación, el puerto solo se publica en `127.0.0.1`.
+- La protección contra DNS rebinding sigue activa aunque el servidor escuche en todas las
+  interfaces: solo se aceptan `localhost` y los hosts de `SOLIDTIME_MCP_ALLOWED_HOSTS`.
+
 ### Configuración
 
 | Variable | Obligatoria | Por defecto |
@@ -167,6 +186,9 @@ uv run solidtime-mcp --http   # http://127.0.0.1:3001/mcp
 | `SOLIDTIME_API_TOKEN` | sí | |
 | `SOLIDTIME_BASE_URL` | no | `http://localhost:8000` |
 | `SOLIDTIME_ORGANIZATION_ID` | no | primera organización del usuario |
+| `SOLIDTIME_MCP_HOST` | no | `127.0.0.1` (`0.0.0.0` en Docker) |
+| `SOLIDTIME_MCP_PORT` | no | `3001` |
+| `SOLIDTIME_MCP_ALLOWED_HOSTS` | no | solo `localhost` |
 
 ## Tests
 
@@ -185,7 +207,8 @@ recorrido completo: argumentos del modelo, resolución, llamadas a la API y resp
 - [x] Resolución de nombres e IDs de tarea, hora local, errores accionables
 - [x] Búsqueda, registro de tiempo pasado, corrección, resúmenes e importes
 - [x] Proyectos expuestos también como resource MCP
-- [ ] Transporte HTTP con autenticación y despliegue
+- [x] Transporte HTTP en contenedor Docker con protección contra DNS rebinding
+- [ ] Autenticación OAuth y acceso desde internet con Cloudflare Tunnel
 - [ ] Evaluaciones del catálogo con Claude frente a un modelo local
 - [ ] Publicación en PyPI y en el MCP Registry
 

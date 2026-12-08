@@ -2,7 +2,7 @@
 
 Run:
   uv run solidtime-mcp                 # stdio (Claude Desktop / Claude Code)
-  uv run solidtime-mcp --http          # Streamable HTTP on 127.0.0.1:3001/mcp
+  uv run solidtime-mcp --http          # Streamable HTTP on 127.0.0.1:3001/mcp (SOLIDTIME_MCP_* to change)
   npx @modelcontextprotocol/inspector uv run solidtime-mcp   # MCP Inspector
 """
 
@@ -17,10 +17,12 @@ from mcp.server import MCPServer
 from mcp.server.mcpserver import Context
 from mcp.types import ToolAnnotations
 from pydantic import BaseModel, Field
+from starlette.requests import Request
+from starlette.responses import PlainTextResponse
 
 from .catalog import Catalog, CatalogItem
 from .client import SolidtimeClient
-from .config import Settings
+from .config import HttpSettings, Settings
 from .entries import Entries, GroupBy
 from .timeutil import to_local_iso, utcnow
 from .tracking import BlockView, Tracker
@@ -465,9 +467,21 @@ async def projects_resource() -> str:
     return "\n".join(lines)
 
 
+@mcp.custom_route("/health", methods=["GET"])
+async def health(request: Request) -> PlainTextResponse:
+    """Liveness only: it does not call Solidtime, so a slow Solidtime never restarts the container."""
+    return PlainTextResponse("ok")
+
+
 def main() -> None:
     if "--http" in sys.argv:
-        mcp.run(transport="streamable-http", port=3001)
+        settings = HttpSettings.from_env()
+        mcp.run(
+            transport="streamable-http",
+            host=settings.host,
+            port=settings.port,
+            transport_security=settings.transport_security(),
+        )
     else:
         mcp.run()
 

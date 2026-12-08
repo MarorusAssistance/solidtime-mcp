@@ -1,0 +1,27 @@
+# solidtime-mcp over Streamable HTTP, next to a Solidtime running on the same machine.
+#
+#   docker compose up -d --build
+#   curl http://127.0.0.1:3001/health
+#
+# Reads SOLIDTIME_API_TOKEN (and optionally SOLIDTIME_ORGANIZATION_ID) from .env.
+services:
+  mcp:
+    build: .
+    image: solidtime-mcp:local
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      # .env points to localhost for stdio; from the container the machine is host.docker.internal.
+      SOLIDTIME_BASE_URL: ${SOLIDTIME_DOCKER_URL:-http://host.docker.internal:8000}
+      SOLIDTIME_MCP_ALLOWED_HOSTS: ${SOLIDTIME_MCP_ALLOWED_HOSTS:-}
+      # Fixed inside the container, whatever .env says for local runs.
+      SOLIDTIME_MCP_HOST: 0.0.0.0
+      SOLIDTIME_MCP_PORT: "3001"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    ports:
+      # No authentication yet: reachable from this machine only, never from the local network.
+      - "127.0.0.1:${SOLIDTIME_MCP_PORT:-3001}:3001"
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
