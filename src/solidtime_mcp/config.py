@@ -1,7 +1,7 @@
 """Settings read from environment variables."""
 
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -56,6 +56,17 @@ class HttpSettings:
             port=port,
             allowed_hosts=tuple(h.strip() for h in extra.split(",") if h.strip()),
         )
+
+    def with_public_host(self, public_host: str | None) -> "HttpSettings":
+        """Allow the OAuth public host; refuse non-local hosts when there is no authentication."""
+        if public_host is None:
+            if self.allowed_hosts:
+                raise RuntimeError(
+                    "SOLIDTIME_MCP_ALLOWED_HOSTS opens the server beyond this machine. Set "
+                    "SOLIDTIME_MCP_PUBLIC_URL and SOLIDTIME_MCP_PASSWORD_HASH so it asks for a login first."
+                )
+            return self
+        return replace(self, allowed_hosts=(*self.allowed_hosts, public_host))
 
     def transport_security(self) -> TransportSecuritySettings:
         """DNS rebinding protection that stays on when binding to every interface.

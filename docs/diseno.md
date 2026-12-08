@@ -76,6 +76,30 @@ el agente trabaja. Lleva dos etiquetas: `agent:<nombre>` y `mcp:open` mientras s
 - Las `instructions` del servidor indican al agente que registre su trabajo sin que se lo pidan y
   que avise en una línea al empezar o cambiar de tarea.
 
+## Acceso remoto
+
+claude.ai solo conecta servidores remotos con OAuth, y sus peticiones salen de los servidores de
+Anthropic, así que el servidor tiene que estar en internet. Opciones valoradas:
+
+| Opción | Problema |
+|---|---|
+| Proveedor externo (Auth0, Keycloak, Cloudflare Access) | Cuentas y servicios extra para un único usuario |
+| Token fijo en cabecera | claude.ai no lo admite |
+| **Servidor de autorización propio** (elegida) | Hay que implementar inicio de sesión y almacenamiento |
+
+El SDK aporta las rutas estándar (metadatos, `/authorize`, `/token`, `/register`, `/revoke`) y las
+comprobaciones de PKCE y `redirect_uri`. El servidor pone el resto:
+
+- **Registro abierto pero acotado.** claude.ai se registra solo, así que el registro dinámico está
+  abierto, pero solo acepta URIs de retorno de claude.ai, claude.com y loopback. Aunque alguien
+  registre un cliente y consiga que el dueño inicie sesión, el código nunca llega a su dominio.
+- **Un único usuario.** Contraseña guardada como hash scrypt, página de inicio de sesión que dice
+  qué aplicación pide acceso y adónde volverá, y límite de intentos.
+- **Tokens opacos.** Aleatorios, guardados por su SHA-256 en SQLite, de una hora el de acceso y de
+  30 días el de refresco, que rota en cada uso. Todos se emiten para el recurso de este servidor.
+- **Sin puertos abiertos.** En casa se publica con Tailscale Funnel (nombre `*.ts.net`, sin
+  dominio) o con Cloudflare Tunnel (dominio propio). Los dos salen hacia fuera y ponen el HTTPS. Abrir el servidor a hosts no locales sin OAuth hace fallar el arranque.
+
 ## Estado
 
 | Herramienta | Tipo | Estado |

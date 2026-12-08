@@ -13,7 +13,7 @@ registren tiempo de trabajo por su cuenta, a la vez y sin pisarse.
 [English version](README.en.md)
 
 > Estado: catálogo completo (10 herramientas y 1 resource), probado en CI y contra una instancia real
-> de Solidtime, y empaquetado en Docker. Próximos pasos: autenticación para usarlo desde internet y
+> de Solidtime, empaquetado en Docker y con OAuth 2.1 para usarlo desde internet. Próximo paso:
 > evaluaciones con modelos locales (ver [Hoja de ruta](#hoja-de-ruta)).
 
 ## Qué resuelve
@@ -39,6 +39,10 @@ registren tiempo de trabajo por su cuenta, a la vez y sin pisarse.
   ambiguo, trae los candidatos para que el agente pregunte en vez de adivinar.
 - **Salida estructurada y anotaciones.** Cada herramienta publica su `outputSchema` y declara si es
   de solo lectura, idempotente o destructiva.
+- **Acceso remoto seguro.** Para usarlo desde claude.ai el servidor es su propio servidor de
+  autorización OAuth 2.1: registro dinámico de clientes limitado a URIs de retorno de confianza,
+  PKCE, tokens rotatorios guardados solo como hash e inicio de sesión con contraseña scrypt. Se
+  publica con Tailscale Funnel o Cloudflare Tunnel sin abrir puertos.
 - **Tests sin red.** El servidor se prueba en memoria con el cliente MCP del SDK contra un Solidtime
   falso, en CI con Python 3.11, 3.12 y 3.13.
 - **Desarrollo guiado por especificación.** Cada cambio se define antes como propuesta, diseño y
@@ -48,12 +52,13 @@ registren tiempo de trabajo por su cuenta, a la vez y sin pisarse.
 
 ```mermaid
 flowchart LR
-    C["Clientes MCP<br/>Claude Code · claude.ai<br/>orquestador · modelo local"] -- "stdio / Streamable HTTP" --> T
+    C["Clientes MCP<br/>Claude Code · claude.ai<br/>orquestador · modelo local"] -- "stdio / Streamable HTTP<br/>+ OAuth 2.1" --> T
 
     subgraph S["solidtime-mcp"]
         T["server.py<br/>herramientas, schemas<br/>e instrucciones"] --> K["tracking.py<br/>bloques por agente"]
         K --> R["resolve.py<br/>nombres e IDs de tarea"]
         K --> Z["timeutil.py<br/>hora local y UTC"]
+        T --> O["auth.py<br/>OAuth e inicio de sesión"]
         T --> E["catalog.py · entries.py<br/>búsqueda, registro<br/>y resúmenes"]
         E --> K
         K --> H["client.py<br/>httpx, caché, errores"]
@@ -65,6 +70,7 @@ flowchart LR
 | Módulo | Responsabilidad |
 |---|---|
 | [`server.py`](src/solidtime_mcp/server.py) | `MCPServer` del SDK oficial: herramientas, modelos de salida, anotaciones, `instructions` y transportes. Un único cliente HTTP compartido mediante `lifespan`. |
+| [`auth.py`](src/solidtime_mcp/auth.py) | Servidor de autorización OAuth 2.1 de un único usuario: registro de clientes, inicio de sesión, tokens y revocación, sobre las rutas del SDK. |
 | [`tracking.py`](src/solidtime_mcp/tracking.py) | Bloques de trabajo: abrir, alargar, cambiar de tarea y cerrar por agente. |
 | [`catalog.py`](src/solidtime_mcp/catalog.py) | Buscar proyectos, tareas y clientes, y crearlos sin duplicar. |
 | [`entries.py`](src/solidtime_mcp/entries.py) | Tiempo pasado: registrar con aviso de solapes, listar, corregir, borrar y resumir con importes. |
@@ -154,7 +160,7 @@ Probarlo en el MCP Inspector:
 npx @modelcontextprotocol/inspector uv --directory "$(pwd)" run solidtime-mcp
 ```
 
-Transporte Streamable HTTP (por ahora solo para uso local, sin autenticación):
+Transporte Streamable HTTP, sin autenticación solo desde la propia máquina:
 
 ```bash
 uv run solidtime-mcp --http   # http://127.0.0.1:3001/mcp
@@ -175,9 +181,40 @@ claude mcp add --transport http solidtime http://127.0.0.1:3001/mcp
 - El contenedor llega a Solidtime por `host.docker.internal`. Si Solidtime no está en el puerto
   8000, se indica con `SOLIDTIME_DOCKER_URL`, y Solidtime tiene que aceptar ese host
   (`TRUSTED_HOSTS=host.docker.internal` en su configuración).
-- Mientras no haya autenticación, el puerto solo se publica en `127.0.0.1`.
+- El puerto solo se publica en `127.0.0.1`; desde fuera se entra por el túnel.
 - La protección contra DNS rebinding sigue activa aunque el servidor escuche en todas las
-  interfaces: solo se aceptan `localhost` y los hosts de `SOLIDTIME_MCP_ALLOWED_HOSTS`.
+  interfaces: solo se aceptan `localhost`, el host público y los de `SOLIDTIME_MCP_ALLOWED_HOSTS`.
+
+### Acceso remoto con OAuth y Tailscale Funnel o Cloudflare Tunnel
+
+Con `SOLIDTIME_MCP_PUBLIC_URL` el servidor exige OAuth 2.1 en `/mcp` y publica los metadatos que
+usan claude.ai y Claude Code para conectarse solos:
+
+```bash
+docker compose run --rm -it mcp solidtime-mcp hash-password   # SOLIDTIME_MCP_PASSWORD_HASH
+docker compose --profile tailscale up -d --build   # https://solidtime-mcp.<tailnet>.ts.net
+docker compose --profile tunnel up -d --build      # o Cloudflare Tunnel con dominio propio
+```
+
+Tailscale Funnel no necesita dominio: el contenedor se une a la tailnet y publica el servidor con
+HTTPS en un nombre `*.ts.net` ([`deploy/tailscale-serve.json`](deploy/tailscale-serve.json)). Hace
+falta Funnel y no solo la tailnet porque claude.ai llama desde los servidores de Anthropic.
+
+1. El cliente descubre el servidor de autorización desde el `401` de `/mcp` y se registra.
+2. El navegador abre `/login`, que muestra qué aplicación pide acceso y adónde volverá, y pide la
+   contraseña (5 intentos cada 15 minutos).
+3. El cliente canjea el código con PKCE y recibe un token de una hora y otro de refresco de 30
+   días que rota en cada uso.
+
+Decisiones de seguridad:
+
+- Solo se registran clientes que vuelven a claude.ai, claude.com o loopback (más las URIs de
+  `SOLIDTIME_MCP_REDIRECT_URIS`): un cliente ajeno no puede llevarse un código a su dominio.
+- Los tokens son aleatorios y en disco solo se guarda su SHA-256; la contraseña solo como hash
+  scrypt.
+- Abrir hosts no locales sin autenticación hace fallar el arranque.
+- Tailscale y Cloudflare salen hacia fuera: no hay puertos abiertos en el router, y sus
+  contenedores solo reciben su propia clave, nunca el token de Solidtime.
 
 ### Configuración
 
@@ -188,7 +225,14 @@ claude mcp add --transport http solidtime http://127.0.0.1:3001/mcp
 | `SOLIDTIME_ORGANIZATION_ID` | no | primera organización del usuario |
 | `SOLIDTIME_MCP_HOST` | no | `127.0.0.1` (`0.0.0.0` en Docker) |
 | `SOLIDTIME_MCP_PORT` | no | `3001` |
-| `SOLIDTIME_MCP_ALLOWED_HOSTS` | no | solo `localhost` |
+| `SOLIDTIME_MCP_ALLOWED_HOSTS` | no | solo `localhost`; otros exigen OAuth |
+| `SOLIDTIME_MCP_PUBLIC_URL` | para OAuth | sin OAuth |
+| `SOLIDTIME_MCP_PASSWORD_HASH` | con OAuth | |
+| `SOLIDTIME_MCP_DATA_DIR` | no | `~/.solidtime-mcp` (`/data` en Docker) |
+| `SOLIDTIME_MCP_REDIRECT_URIS` | no | claude.ai, claude.com y loopback |
+| `TAILSCALE_AUTHKEY` | para Tailscale, la primera vez | |
+| `TAILSCALE_HOSTNAME` | no | `solidtime-mcp` |
+| `CLOUDFLARE_TUNNEL_TOKEN` | para Cloudflare | |
 
 ## Tests
 
@@ -208,7 +252,7 @@ recorrido completo: argumentos del modelo, resolución, llamadas a la API y resp
 - [x] Búsqueda, registro de tiempo pasado, corrección, resúmenes e importes
 - [x] Proyectos expuestos también como resource MCP
 - [x] Transporte HTTP en contenedor Docker con protección contra DNS rebinding
-- [ ] Autenticación OAuth y acceso desde internet con Cloudflare Tunnel
+- [x] Autenticación OAuth 2.1 y acceso desde internet con Tailscale Funnel o Cloudflare Tunnel
 - [ ] Evaluaciones del catálogo con Claude frente a un modelo local
 - [ ] Publicación en PyPI y en el MCP Registry
 

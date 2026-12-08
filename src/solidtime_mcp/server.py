@@ -3,6 +3,7 @@
 Run:
   uv run solidtime-mcp                 # stdio (Claude Desktop / Claude Code)
   uv run solidtime-mcp --http          # Streamable HTTP on 127.0.0.1:3001/mcp (SOLIDTIME_MCP_* to change)
+  uv run solidtime-mcp hash-password   # hash for SOLIDTIME_MCP_PASSWORD_HASH (OAuth login)
   npx @modelcontextprotocol/inspector uv run solidtime-mcp   # MCP Inspector
 """
 
@@ -20,6 +21,7 @@ from pydantic import BaseModel, Field
 from starlette.requests import Request
 from starlette.responses import PlainTextResponse
 
+from .auth import OAuthConfig, OwnerAuthProvider, prompt_password_hash
 from .catalog import Catalog, CatalogItem
 from .client import SolidtimeClient
 from .config import HttpSettings, Settings
@@ -58,32 +60,37 @@ async def lifespan(server: MCPServer) -> AsyncIterator[AppContext]:
         await client.aclose()
 
 
-mcp = MCPServer(
-    "solidtime",
-    instructions=(
-        "Track time in Solidtime as work blocks, one per agent. Identify yourself with a stable "
-        "agent name (in Claude Code use 'claude-code/<repo name>'); parallel sessions need "
-        "different names. Track your own work without being asked: call start_timer when you "
-        "begin a task, again when the task changes (it closes the previous block) and after each "
-        "significant step (it extends the current block). Call stop_timer when the work ends. "
-        "After starting or switching, tell the user in one short line what you are logging. "
-        "Use log_time for work that already happened and summarize_time for totals and amounts; "
-        "never sum entries yourself. Descriptions are client-facing: describe the work and never "
-        "mention the agent. Pass projects and tasks by name; if a name is ambiguous, ask the user, "
-        "and use find_projects_and_tasks before create_project_or_task. Ask the user before "
-        "deleting or rewriting entries. Times without a timezone are the user's local time; "
-        "get_active_timer returns the current local time."
-    ),
-    lifespan=lifespan,
+INSTRUCTIONS = (
+    "Track time in Solidtime as work blocks, one per agent. Identify yourself with a stable "
+    "agent name (in Claude Code use 'claude-code/<repo name>'); parallel sessions need "
+    "different names. Track your own work without being asked: call start_timer when you "
+    "begin a task, again when the task changes (it closes the previous block) and after each "
+    "significant step (it extends the current block). Call stop_timer when the work ends. "
+    "After starting or switching, tell the user in one short line what you are logging. "
+    "Use log_time for work that already happened and summarize_time for totals and amounts; "
+    "never sum entries yourself. Descriptions are client-facing: describe the work and never "
+    "mention the agent. Pass projects and tasks by name; if a name is ambiguous, ask the user, "
+    "and use find_projects_and_tasks before create_project_or_task. Ask the user before "
+    "deleting or rewriting entries. Times without a timezone are the user's local time; "
+    "get_active_timer returns the current local time."
 )
 
 F = TypeVar("F", bound=Callable[..., object])
 
 
-def dedent_doc(fn: F) -> F:
-    """Strip docstring indentation: it becomes the tool description the model reads."""
-    fn.__doc__ = inspect.cleandoc(fn.__doc__ or "")
-    return fn
+# Tools are collected here and added to each server built by create_server().
+_TOOLS: list[tuple[Callable[..., object], ToolAnnotations]] = []
+
+
+def tool(annotations: ToolAnnotations) -> Callable[[F], F]:
+    """Register a tool. Its docstring, without indentation, is the description the model reads."""
+
+    def register(fn: F) -> F:
+        fn.__doc__ = inspect.cleandoc(fn.__doc__ or "")
+        _TOOLS.append((fn, annotations))
+        return fn
+
+    return register
 
 
 Agent = Annotated[
@@ -132,8 +139,7 @@ class StopResult(BaseModel):
     note: str | None = Field(description="Anything the user should check")
 
 
-@mcp.tool(annotations=ToolAnnotations(read_only_hint=True, open_world_hint=False))
-@dedent_doc
+@tool(ToolAnnotations(read_only_hint=True, open_world_hint=False))
 async def get_active_timer(
     ctx: Context[AppContext],
     agent: Annotated[str | None, Field(description="Only blocks of this agent. Omit for all.")] = None,
@@ -158,8 +164,7 @@ async def get_active_timer(
     )
 
 
-@mcp.tool(annotations=ToolAnnotations(read_only_hint=False, destructive_hint=False, open_world_hint=False))
-@dedent_doc
+@tool(ToolAnnotations(read_only_hint=False, destructive_hint=False, open_world_hint=False))
 async def start_timer(
     ctx: Context[AppContext],
     agent: Agent,
@@ -185,12 +190,7 @@ async def start_timer(
     )
 
 
-@mcp.tool(
-    annotations=ToolAnnotations(
-        read_only_hint=False, destructive_hint=False, idempotent_hint=True, open_world_hint=False
-    )
-)
-@dedent_doc
+@tool(ToolAnnotations(read_only_hint=False, destructive_hint=False, idempotent_hint=True, open_world_hint=False))
 async def stop_timer(ctx: Context[AppContext], agent: Agent, end: LocalTime = None) -> StopResult:
     """Close the agent's open work block.
 
@@ -231,8 +231,7 @@ class CreateResult(BaseModel):
     created: bool = Field(description="False if it already existed and was returned instead")
 
 
-@mcp.tool(annotations=ToolAnnotations(read_only_hint=True, open_world_hint=False))
-@dedent_doc
+@tool(ToolAnnotations(read_only_hint=True, open_world_hint=False))
 async def find_projects_and_tasks(
     ctx: Context[AppContext],
     query: Annotated[
@@ -250,12 +249,7 @@ async def find_projects_and_tasks(
     return SearchResult(matches=[_match(m) for m in outcome.matches], total=outcome.total)
 
 
-@mcp.tool(
-    annotations=ToolAnnotations(
-        read_only_hint=False, destructive_hint=False, idempotent_hint=True, open_world_hint=False
-    )
-)
-@dedent_doc
+@tool(ToolAnnotations(read_only_hint=False, destructive_hint=False, idempotent_hint=True, open_world_hint=False))
 async def create_project_or_task(
     ctx: Context[AppContext],
     kind: Annotated[Literal["project", "task"], Field(description="What to create")],
@@ -297,8 +291,7 @@ class DeleteResult(BaseModel):
     entry_id: str
 
 
-@mcp.tool(annotations=ToolAnnotations(read_only_hint=False, destructive_hint=False, open_world_hint=False))
-@dedent_doc
+@tool(ToolAnnotations(read_only_hint=False, destructive_hint=False, open_world_hint=False))
 async def log_time(
     ctx: Context[AppContext],
     description: Annotated[str, Field(description="What was done, client-facing. Never the agent name.")],
@@ -319,8 +312,7 @@ async def log_time(
     return LogResult(entry=_block(outcome.entry), overlapping_entries=[_block(e) for e in outcome.overlapping_entries])
 
 
-@mcp.tool(annotations=ToolAnnotations(read_only_hint=True, open_world_hint=False))
-@dedent_doc
+@tool(ToolAnnotations(read_only_hint=True, open_world_hint=False))
 async def list_time_entries(
     ctx: Context[AppContext],
     since: Annotated[str, Field(description="Local date or time; entries starting from then")],
@@ -339,12 +331,7 @@ async def list_time_entries(
     return EntryList(entries=[_block(e) for e in outcome.entries], total=outcome.total, truncated=outcome.truncated)
 
 
-@mcp.tool(
-    annotations=ToolAnnotations(
-        read_only_hint=False, destructive_hint=True, idempotent_hint=True, open_world_hint=False
-    )
-)
-@dedent_doc
+@tool(ToolAnnotations(read_only_hint=False, destructive_hint=True, idempotent_hint=True, open_world_hint=False))
 async def update_time_entry(
     ctx: Context[AppContext],
     entry_id: Annotated[str, Field(description="From list_time_entries")],
@@ -364,12 +351,7 @@ async def update_time_entry(
     return _block(view)
 
 
-@mcp.tool(
-    annotations=ToolAnnotations(
-        read_only_hint=False, destructive_hint=True, idempotent_hint=True, open_world_hint=False
-    )
-)
-@dedent_doc
+@tool(ToolAnnotations(read_only_hint=False, destructive_hint=True, idempotent_hint=True, open_world_hint=False))
 async def delete_time_entry(
     ctx: Context[AppContext],
     entry_id: Annotated[str, Field(description="From list_time_entries")],
@@ -400,8 +382,7 @@ class Summary(BaseModel):
     groups: list[SummaryGroupModel] = Field(description="Largest first, or by date for day; at most 30")
 
 
-@mcp.tool(annotations=ToolAnnotations(read_only_hint=True, open_world_hint=False))
-@dedent_doc
+@tool(ToolAnnotations(read_only_hint=True, open_world_hint=False))
 async def summarize_time(
     ctx: Context[AppContext],
     since: Annotated[
@@ -441,12 +422,6 @@ async def summarize_time(
 # --- Resources ---------------------------------------------------------------
 
 
-@mcp.resource(
-    "solidtime://projects",
-    name="projects",
-    description="Active projects with their client and pending tasks, to attach as context.",
-    mime_type="text/markdown",
-)
 async def projects_resource() -> str:
     if _running_app is None:
         raise RuntimeError("The server is not running.")
@@ -467,20 +442,53 @@ async def projects_resource() -> str:
     return "\n".join(lines)
 
 
-@mcp.custom_route("/health", methods=["GET"])
 async def health(request: Request) -> PlainTextResponse:
     """Liveness only: it does not call Solidtime, so a slow Solidtime never restarts the container."""
     return PlainTextResponse("ok")
 
 
+# --- Server -------------------------------------------------------------------
+
+
+def create_server(oauth: OAuthConfig | None = None) -> MCPServer:
+    """The MCP server, protected by OAuth when oauth is given (HTTP transport only)."""
+    provider = OwnerAuthProvider(oauth) if oauth else None
+    server = MCPServer(
+        "solidtime",
+        instructions=INSTRUCTIONS,
+        lifespan=lifespan,
+        auth=oauth.auth_settings() if oauth else None,
+        auth_server_provider=provider,
+    )
+    for fn, annotations in _TOOLS:
+        server.tool(annotations=annotations)(fn)
+    server.resource(
+        "solidtime://projects",
+        name="projects",
+        description="Active projects with their client and pending tasks, to attach as context.",
+        mime_type="text/markdown",
+    )(projects_resource)
+    server.custom_route("/health", methods=["GET"])(health)
+    if provider:
+        server.custom_route("/login", methods=["GET", "POST"])(provider.login_page)
+    return server
+
+
+# Unauthenticated server for stdio and in-memory tests.
+mcp = create_server()
+
+
 def main() -> None:
-    if "--http" in sys.argv:
-        settings = HttpSettings.from_env()
-        mcp.run(
+    if sys.argv[1:2] == ["hash-password"]:
+        print(prompt_password_hash())
+    elif "--http" in sys.argv:
+        oauth = OAuthConfig.from_env()
+        http = HttpSettings.from_env().with_public_host(oauth.host if oauth else None)
+        create_server(oauth).run(
             transport="streamable-http",
-            host=settings.host,
-            port=settings.port,
-            transport_security=settings.transport_security(),
+            host=http.host,
+            port=http.port,
+            transport_security=http.transport_security(),
         )
     else:
         mcp.run()
