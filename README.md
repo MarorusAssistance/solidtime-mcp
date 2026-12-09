@@ -12,7 +12,7 @@ registren tiempo de trabajo por su cuenta, a la vez y sin pisarse.
 
 [English version](README.en.md)
 
-> Estado: catálogo completo (10 herramientas y 1 resource), probado en CI y contra una instancia real
+> Estado: catálogo completo (10 herramientas, 3 prompts y 1 resource), probado en CI y contra una instancia real
 > de Solidtime, empaquetado en Docker y con OAuth 2.1 para usarlo desde internet. Próximo paso:
 > evaluaciones con modelos locales (ver [Hoja de ruta](#hoja-de-ruta)).
 
@@ -98,7 +98,17 @@ para adjuntarlos como contexto (en Claude Code, con `@`) en vez de que el modelo
 
 Algunas preguntas que responde `summarize_time` sin cargar entradas sueltas en el contexto:
 "¿cuántas horas llevo esta semana?", "¿cuánto facturo a ACME en octubre a 40 €/h?", "¿qué tarea
-nos ha llevado más?" o "¿cuánto ha trabajado cada agente?".
+nos ha llevado más?", "¿cuánto ha trabajado cada agente?" o, agrupando por descripción, las líneas
+de una factura.
+
+Y tres prompts, que Claude Code y claude.ai muestran como comandos para que nadie tenga que saber
+cómo pedir lo frecuente. Cada uno indica al modelo qué herramientas usar y cómo responder:
+
+| Prompt | Para qué |
+|---|---|
+| `weekly_summary` | Horas de la semana por proyecto y por día, y qué sigue abierto |
+| `client_invoice` | Líneas de factura de un cliente en un mes, con importes, sin cambiar nada |
+| `review_day` | Revisar un día: solapes, huecos y entradas incompletas, corrigiendo solo tras confirmar |
 
 ## Ejemplo
 

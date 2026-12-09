@@ -12,6 +12,7 @@ import sys
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from dataclasses import asdict, dataclass
+from datetime import date, datetime, timedelta
 from typing import Annotated, Literal, TypeVar
 
 from mcp.server import MCPServer
@@ -390,7 +391,9 @@ async def summarize_time(
         Field(description="Local date or time. Omitted: this week, or all time if a filter is given."),
     ] = None,
     until: Annotated[str | None, Field(description="Local date or time. Defaults to now.")] = None,
-    group_by: Annotated[GroupBy, Field(description="How to break down the total")] = "project",
+    group_by: Annotated[
+        GroupBy, Field(description="How to break down the total; description gives invoice lines")
+    ] = "project",
     project: Annotated[str | None, Field(description="Only this project")] = None,
     task: Annotated[str | None, Field(description="Only this task")] = None,
     client: Annotated[str | None, Field(description="Only this client")] = None,
@@ -402,7 +405,8 @@ async def summarize_time(
     """Total tracked time, already aggregated, with optional amounts.
 
     Use it for "how much this week?", "hours for ACME in October", "how much do I bill
-    at 40 €/h?", "which task took longest?" or "how much did each agent work?".
+    at 40 €/h?", "which task took longest?", "how much did each agent work?" or, grouped
+    by description, the lines of an invoice.
     """
     outcome = await ctx.request_context.lifespan_context.entries.summarize(
         since=since,
@@ -447,6 +451,99 @@ async def health(request: Request) -> PlainTextResponse:
     return PlainTextResponse("ok")
 
 
+# --- Prompts -------------------------------------------------------------------
+# Chosen by the user (clients show them as commands). Each one spells out which tools to
+# call and how to answer, so that small models follow the same steps.
+
+
+async def weekly_summary(
+    week_of: Annotated[str | None, Field(description="Any day of that week as YYYY-MM-DD. Defaults to now.")] = None,
+) -> str:
+    """Hours of a week by project and by day, and what is still being tracked."""
+    if week_of:
+        day = _parse_day(week_of)
+        if day is None:
+            return _ask_again(week_of, "a day like 2026-11-20")
+        monday = day - timedelta(days=day.weekday())
+        sunday = monday + timedelta(days=6)
+        span = f"the week from Monday {monday:%Y-%m-%d} to Sunday {sunday:%Y-%m-%d} "
+        span += f"(since={monday:%Y-%m-%d}, until={sunday:%Y-%m-%d}T23:59)"
+    else:
+        span = "this week (call summarize_time without since or until)"
+    return (
+        f"Summarize my tracked time for {span}.\n"
+        "1. Call get_active_timer to know today's date and whether anything is being tracked.\n"
+        "2. Call summarize_time with group_by=project, then with group_by=day, for that range.\n"
+        "3. Answer with the total hours, a short table by project, the hours of each day and any open "
+        "block or running timer. Do not list individual entries unless I ask."
+    )
+
+
+async def client_invoice(
+    client: Annotated[str, Field(description="Client name, approximate is fine")],
+    month: Annotated[str, Field(description="Month as YYYY-MM")],
+    hourly_rate: Annotated[
+        float | None, Field(description="Rate per hour, e.g. 40. Omit to use the rates set in Solidtime.")
+    ] = None,
+) -> str:
+    """Invoice lines for a client and month: hours and amount per description. Changes nothing."""
+    span = _month_range(month)
+    if span is None:
+        return _ask_again(month, "a month like 2026-11")
+    first, last = span
+    rate = f", hourly_rate={hourly_rate:g}" if hourly_rate is not None else ""
+    return (
+        f"Prepare the data to invoice {client} for {first:%B %Y}. This is a draft: do not change any entry.\n"
+        f"1. Call summarize_time with client={client!r}, since={first:%Y-%m-%d}, until={last:%Y-%m-%d}T23:59, "
+        f"group_by=description{rate}. Each group is an invoice line.\n"
+        "2. Call it again with group_by=task to show where the hours went.\n"
+        "3. Answer with a table of lines (description, hours with two decimals, amount) and the total. "
+        "Point out lines without description, lines whose descriptions look like the same work written "
+        "differently, and missing amounts (rate_source=none), so I can fix them before invoicing."
+    )
+
+
+async def review_day(
+    day: Annotated[str | None, Field(description="Day as YYYY-MM-DD. Defaults to today.")] = None,
+) -> str:
+    """Check a day's entries for overlaps, gaps and missing data, and fix them after confirmation."""
+    when = "today (call get_active_timer to know the date)"
+    if day:
+        parsed = _parse_day(day)
+        if parsed is None:
+            return _ask_again(day, "a day like 2026-11-20")
+        when = f"{parsed:%Y-%m-%d}"
+    return (
+        f"Review my time entries for {when}.\n"
+        "1. Call list_time_entries with since=<day>T00:00, until=<day>T23:59 and limit=50.\n"
+        "2. Point out overlapping entries, gaps longer than 30 minutes between entries, entries without "
+        "project and vague descriptions.\n"
+        "3. Propose one concrete fix per problem. Apply each fix with update_time_entry or "
+        "delete_time_entry only after I confirm it."
+    )
+
+
+def _parse_day(value: str) -> date | None:
+    try:
+        return date.fromisoformat(value.strip())
+    except ValueError:
+        return None
+
+
+def _month_range(value: str) -> tuple[date, date] | None:
+    try:
+        first = datetime.strptime(value.strip(), "%Y-%m").date()
+    except ValueError:
+        return None
+    next_month = (first.replace(day=28) + timedelta(days=4)).replace(day=1)
+    return first, next_month - timedelta(days=1)
+
+
+def _ask_again(value: str, expected: str) -> str:
+    # A prompt error reaches the user as a generic failure; asking keeps the conversation going.
+    return f"'{value}' is not a valid date for this request. Ask me for {expected}, then do the request."
+
+
 # --- Server -------------------------------------------------------------------
 
 
@@ -468,6 +565,9 @@ def create_server(oauth: OAuthConfig | None = None) -> MCPServer:
         description="Active projects with their client and pending tasks, to attach as context.",
         mime_type="text/markdown",
     )(projects_resource)
+    server.prompt(title="Weekly summary")(weekly_summary)
+    server.prompt(title="Invoice data for a client")(client_invoice)
+    server.prompt(title="Review a day")(review_day)
     server.custom_route("/health", methods=["GET"])(health)
     if provider:
         server.custom_route("/login", methods=["GET", "POST"])(provider.login_page)

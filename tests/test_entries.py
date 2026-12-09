@@ -226,3 +226,18 @@ async def test_summary_for_unknown_agent_explains(solidtime):
         text = await error(client, "summarize_time", agent="ghost")
 
     assert "has not tracked any time" in text
+
+
+async def test_summary_by_description_gives_invoice_lines(solidtime):
+    solidtime.add_entry("2026-11-02T09:00:00Z", "2026-11-02T11:00:00Z", description="Homepage layout")
+    solidtime.add_entry("2026-11-03T09:00:00Z", "2026-11-03T10:00:00Z", description="Homepage layout")
+    solidtime.add_entry("2026-11-04T09:00:00Z", "2026-11-04T09:30:00Z", description="")
+    async with Client(mcp) as client:
+        data = await call(
+            client, "summarize_time", since="2026-11-01", until="2026-11-30", group_by="description", hourly_rate=40
+        )
+
+    assert [(g["name"], g["hours"], g["amount"]) for g in data["groups"]] == [
+        ("Homepage layout", 3, 120),
+        ("(no description)", 0.5, 20),
+    ]

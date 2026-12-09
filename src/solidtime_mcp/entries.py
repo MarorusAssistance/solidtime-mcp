@@ -16,8 +16,15 @@ MAX_GROUPS = 30
 # The API filters entries by start time only, so look this far back for entries that overlap.
 OVERLAP_LOOKBACK = timedelta(days=1)
 
-GroupBy = Literal["project", "task", "client", "day", "agent"]
-GROUP_TO_API = {"project": "project", "task": "task", "client": "client", "day": "day", "agent": "tag"}
+GroupBy = Literal["project", "task", "client", "day", "agent", "description"]
+GROUP_TO_API = {
+    "project": "project",
+    "task": "task",
+    "client": "client",
+    "day": "day",
+    "agent": "tag",
+    "description": "description",
+}
 
 
 @dataclass
@@ -302,7 +309,7 @@ class Entries:
 
     @staticmethod
     def _group_name(group_by: str, key: str | None, names: dict[str, str]) -> str:
-        if key is None:
+        if not key:
             return "(no agent)" if group_by == "agent" else f"(no {group_by})"
         if group_by == "day":
             return key[:10]

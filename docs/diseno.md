@@ -120,4 +120,14 @@ pendientes. Es contexto que decide adjuntar el usuario o la aplicación; la herr
 `find_projects_and_tasks` es la vía cuando quien decide buscar es el modelo.
 
 `summarize_time` puede agrupar por agente (usando las etiquetas de los bloques) para saber cuánto
-ha trabajado cada uno.
+ha trabajado cada uno, y por descripción para sacar las líneas de una factura.
+
+## Prompts
+
+Las herramientas las elige el modelo; los prompts los elige el usuario, y los clientes los muestran
+como comandos. Hay tres, para los casos frecuentes que piden varias llamadas seguidas:
+`weekly_summary`, `client_invoice` y `review_day`. Cada uno dice qué herramientas usar, con qué
+parámetros y en qué formato responder, así que un modelo pequeño sigue los mismos pasos que uno
+grande. Las fechas difíciles (primer y último día del mes, lunes y domingo de una semana) las
+calcula el servidor. Si una fecha está mal escrita, el prompt pide al modelo que pregunte en vez de
+fallar.

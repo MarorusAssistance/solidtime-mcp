@@ -178,6 +178,8 @@ class FakeSolidtime:
                 return [entry["start"][:10]]
             if group == "tag":
                 return list(entry["tags"]) or [None]
+            if group == "description":
+                return [entry.get("description") or None]
             return []
 
         grouped: dict[str | None, list[int]] = {}

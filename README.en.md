@@ -12,7 +12,7 @@ on their own, in parallel, without stepping on each other.
 
 [Versión en español](README.md)
 
-> Status: full catalogue (10 tools and 1 resource), tested in CI and against a real solidtime
+> Status: full catalogue (10 tools, 3 prompts and 1 resource), tested in CI and against a real solidtime
 > instance, packaged with Docker and protected by OAuth 2.1 for internet access. Next: evals with
 > local models (see [Roadmap](#roadmap)).
 
@@ -81,6 +81,15 @@ flowchart LR
 | `update_time_entry` | write, destructive | ✅ |
 | `delete_time_entry` | write, destructive | ✅ |
 | `create_project_or_task` | write, idempotent | ✅ |
+
+Three prompts, shown as commands by Claude Code and claude.ai so nobody has to know how to ask for
+the common things. Each one tells the model which tools to call and how to answer:
+
+| Prompt | Purpose |
+|---|---|
+| `weekly_summary` | Hours of the week by project and by day, and what is still open |
+| `client_invoice` | Invoice lines for a client and month, with amounts, changing nothing |
+| `review_day` | Check a day for overlaps, gaps and incomplete entries, fixing only after confirmation |
 
 Plus one resource, `solidtime://projects`: active projects with their client and pending tasks, to
 attach as context (with `@` in Claude Code) instead of making the model search for them.
