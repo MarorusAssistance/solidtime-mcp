@@ -63,7 +63,8 @@ async def lifespan(server: MCPServer) -> AsyncIterator[AppContext]:
 
 INSTRUCTIONS = (
     "Track time in Solidtime as work blocks, one per agent. Identify yourself with a stable "
-    "agent name (in Claude Code use 'claude-code/<repo name>'); parallel sessions need "
+    "agent name: in Claude Code use 'claude-code/<repo name>'; in chat apps such as claude.ai "
+    "use '<project or chat name>-agent', for example 'solidtime-agent'. Parallel sessions need "
     "different names. Track your own work without being asked: call start_timer when you "
     "begin a task, again when the task changes (it closes the previous block) and after each "
     "significant step (it extends the current block). Call stop_timer when the work ends. "
